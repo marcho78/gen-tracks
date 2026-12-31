@@ -11,6 +11,14 @@ Each tested push to `main` gets a unique build number. Multiple builds can share
 - Expanded voice pads resize cleanly when you stop the last video feed and keep Icecast live.
 - In Studio, open **Batch** to choose **Variations**, [**Collection** or **Album**](docs/manual.md#plan-a-collection-or-album). Plan 2–100 distinct songs in one genre, adjust diversity and review each title, prompt, tempo and key before generating.
 - Choose Instant, a local writer or OpenRouter. Save a plan as a draft and generate into a new or existing playlist. Albums also get a shared album tag. The CLI supports `--plan` and `--from-plan` for edited song plans.
+- Reopening a library keeps waiting renders and covers paused until you choose **Resume queue**. Another window can still follow an active render.
+- Auto DJ and library analysis now reuse the same FFT plan across tracks.
+- Built-in models show their selected device and explain fallbacks. A failed hardware check pauses the queue without losing the take. Local workers also check system memory limits when using a dedicated GPU.
+- Local model filters pair GPU vendors with CUDA or Vulkan, list detected options first and dim unavailable choices for music, speech and artwork.
+- Switch between Music, Speech and Artwork in the same Settings panel. Each tab keeps its own search and filter. Partial downloads show both the remaining size and the total.
+- Interface zoom responds faster across Studio, the library, Podcast and Broadcast. Closed dialogs pick up the new size when opened.
+- The [Broadcast preview](docs/broadcast.md#choose-the-picture) fits above the player in short windows. Zoom and pan Party mode, Radio and Cover locally without changing the outgoing picture.
+- Small windows and enlarged text keep Media manager filters, podcast voice fields, queue actions and dialog controls within reach.
 
 ## 0.16.0 · 2026-12-31
 

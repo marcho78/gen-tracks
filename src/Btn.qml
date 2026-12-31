@@ -63,7 +63,7 @@ AbstractButton {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
             }
-            Glyph { name: "chevron-down"; edge: ui.px(14); visible: b.arrow; tint: b.ink; opacity: 0.75 }
+            Glyph { name: b.arrow ? "chevron-down" : ""; edge: ui.px(14); visible: b.arrow; tint: b.ink; opacity: 0.75 }
         }
     }
 }

@@ -140,7 +140,7 @@ Rectangle {
                     const ref=!recover && !!row.r.reference
                     if(accounts.lookup(row.r.model))cloudConfirm.show(row.r,1,true,
                         ()=>backend.request({op:"retry",id:retryId,allow_cloud:true,recover_only:recover,allow_reference_upload:ref}),recover)
-                    else backend.request({op:"retry",id:retryId})
+                    else win.checkDevices([row.r.model],()=>backend.request({op:"retry",id:retryId}))
                 }
             }
             Btn {

@@ -75,6 +75,9 @@ Flickable {
                     GridLayout{
                         Layout.fillWidth:true
                         columns:view.compact?2:4
+                        // The speed control shares the second column with the engine.
+                        // Its fixed width must not squeeze the name and voice to zero.
+                        uniformCellWidths:view.compact
                         columnSpacing:ui.px(10);rowSpacing:ui.px(8)
                         ColumnLayout {
                             Layout.fillWidth:true;Layout.preferredWidth:1.25
@@ -122,6 +125,7 @@ Flickable {
                             Tagline{text:qsTr("Speed") + "  ×"}
                             StepBox {
                                 objectName:"hostSpeed"+card.index
+                                Layout.fillWidth:view.compact
                                 label:qsTr("Speed");value:Math.round((card.host.speed||1)*100);decimals:2;step:5;low:75;high:135
                                 onEdited:n=>view.desk.setHost(card.index,{speed:n/100})
                             }

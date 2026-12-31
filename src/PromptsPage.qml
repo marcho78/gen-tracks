@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Item {
     id:page
+    readonly property Design ui: Design { followZoom: page.visible }
     required property string query
     property string genre:""
     property string modelId:""

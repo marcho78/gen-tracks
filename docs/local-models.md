@@ -2,8 +2,8 @@
 
 Open **Settings → Local models** with **Ctrl + Alt + M**, or click the model count in the sidebar. You can use the library, local playback and cloud features with no local music models installed.
 
-1. Pick **Music models**, **Speech engines** or **Artwork models**. **Works on this device** shows models that pass the current hardware and tool checks, including options you can download. Choose **All models** to see why others are unavailable.
-2. Search by name, ID, voice, vendor or backend. Choose **CPU**, **AMD**, **NVIDIA**, **Vulkan** or **CUDA** to browse support for that target. AMD and NVIDIA cards can both use Vulkan. CUDA needs NVIDIA. A filter changes the list only. Searches use the catalog shipped with the app, work offline and never start a download.
+1. Pick **Music models**, **Speech engines** or **Artwork models**. Each tab remembers its search and filter while Settings is open. **Works on this device** shows models that pass the current hardware and tool checks, including options you can download. Choose **All models** to see why others are unavailable.
+2. Search by name, ID, voice, vendor or backend. The filter lists detected GPU options before **CPU**. An NVIDIA card can offer both **NVIDIA · CUDA** and **NVIDIA · Vulkan**. AMD and Intel cards use Vulkan. Options are dimmed when a driver was not detected or no model in the current category supports that option. You can still search **All models** offline, including models for other hardware. Filtering never changes the selected device or starts a download.
 3. Use **Save and rescan** after changing the models folder or device. Select a download to check missing weights, space, prerequisites and **Model terms**. After confirmation, Gen Tracks checks each file before enabling the model. You can follow progress in the sidebar. For an enabled music model, **Use** selects it in Studio.
 4. In Studio, select the model, set the duration and choose the number of tracks. **Ctrl + M** opens model settings. **Ctrl + Enter** queues takes one at a time. **Ctrl + 3** shows progress and resource usage.
 
@@ -27,11 +27,21 @@ Open **Queue → Model controls** with **Ctrl+3**, or use a model’s controls i
 
 MiniMax Music 3 prepares its encoder. GGUF music models check the device and verify the weights. All load the remaining stages with the take. These controls only manage this library’s music workers. They leave other applications alone. [Podcast](podcasts.md) speech and artwork workers exit after each task.
 
+Enabling several models makes them available for selection. Music, speech and artwork share one render lock per library. When the queue switches models, it releases the previous music worker before checking memory for the next take. Automatic artwork waits for music to finish. Separate libraries and other applications can still compete for the same GPU.
+
 Choose [Title writer](manual.md#track-titles) or [Prompt writer](manual.md#write-a-prompt-or-draft-lyrics) in **Settings → General** to set up a local writer for Studio. Studio and Podcast can reuse the same installed files. Each has its own model selection.
 
 Open **Podcast → Script → Local models** to [set up a script writer](podcasts.md#local-script-writers) or manage an Omarchy text service. Gen Tracks starts its own writer for a single draft. It holds the same render lock as local music and speech until the writer exits, including after **Stop** or a failed draft. If a music model is already warm, release it with **Stop** in Model controls before drafting.
 
 ## Checking model memory
+
+On Linux with cgroup v2, Gen Tracks checks the app’s memory limits and those of its parent groups. The available RAM estimate takes the smaller of host memory and the remaining allowance, including the throttling threshold. Cold file cache counts as reclaimable.
+
+**App memory limit** means the computer has enough free RAM for the loading estimate, but the app’s allowance is smaller. Open **Local models** for the limit, remaining render memory and estimated loading size. Check the launcher or service settings, including `MemoryHigh` and `MemoryMax`, before retrying. Selecting another GPU cannot increase this allowance.
+
+Gen Tracks leaves the larger of one eighth of available RAM and the app’s current resident memory for playback and other work. For music and artwork it uses the largest file in the pinned weight list to estimate how much system RAM loading may need, even with a dedicated GPU. CPU generation and shared graphics also have to meet the model’s RAM requirement below. Longer renders and other programs can change what fits.
+
+On a systemd desktop with a user manager and an unrestricted launch unit, Gen Tracks starts local music, cover and voice engines in a separate scope. The memory budget applies to the worker and its helpers together. When the launcher already limits CPU or memory, the worker stays inside that unit. On systems without a user manager, the app uses the existing process group and memory checks. These checks can stop a worker as available RAM runs low, but cannot prevent every sudden allocation.
 
 Open **Queue** with **Ctrl + 3**. Each active model has a row showing the process ID (PID) and memory for its entire group, including helper processes. When Python ACE-Step runs with language model planning, the checkpoint and its 5Hz model share a process. The row shows both names and their combined memory. **Model memory** displays the language model architecture, such as Qwen3, when the installed checkpoint declares it. Turning off planning still leaves the text encoder in the ACE-Step worker until that session ends.
 
@@ -71,9 +81,15 @@ Gen Tracks includes the inference code for six GGUF music models and both artwor
 
 Under **Built-in engines**, **Automatic** prefers a dedicated Vulkan GPU with enough free memory. Next it tries shared graphics with enough available system RAM, then CPU. If you already have the MiniMax GGUF CUDA runner on NVIDIA, Automatic uses it first when it fits. A new MiniMax GGUF install uses the built-in engine.
 
+The selection is specific to each model. Among GPUs of the same type the app tries the one with the most free memory first. An external GPU and a dedicated laptop GPU can both appear as dedicated devices. The order estimates which device can fit the model. It does not measure rendering speed.
+
+On a laptop with a 6 GB RTX 3060 and Intel graphics, Stable Audio 3 Small can use the RTX when 4 GiB is free. Stable Audio 3 Medium needs 8 GiB on the GPU. If Automatic offers another device, review the reason and select **Continue** or **Choose device**. Cancel leaves the request unsubmitted.
+
 Choose **Vulkan** to require GPU acceleration or pick a specific card by name. A card with shared memory uses system RAM. Choosing **CPU** bypasses graphics acceleration for built-in engines. Select **Save and rescan**. Gen Tracks checks the device again when the worker starts. A pinned device that is missing or too full gives an explanation. Switch to Automatic or free memory and rescan. These settings leave Python CUDA engines, speech and cloud services independent.
 
-Open **Queue** to see the worker’s device during a render. The **Model controls** panel follows the selected model. In terminal output, `hardware` lists supported targets, `compatible` reports current checks, `busy` marks temporary GPU pressure and `ready` reports installed files. A busy GPU does not require reinstalling the model.
+If a device check fails before generation, **Local models** shows the reason. Check the available memory, choose another device or use **Rescan devices**. A pinned GPU stays pinned even when another device has enough memory. If `GEN_TRACKS_BACKEND` or `GEN_TRACKS_GPU` is set, the dialog identifies the environment settings that take priority.
+
+Open **Queue** to see the worker’s device during a render. The **Model controls** panel follows the selected model. In terminal output, `hardware` lists supported targets, `compatible` reports current checks, `busy` marks memory pressure and `ready` reports installed files. For built-in models, `minimumVram`, `minimumRam` and the loading estimate `stagingBytes` are in bytes. An optional `device.fallback` explains a skipped GPU. A busy GPU does not require reinstalling the model.
 
 | Model | Available Vulkan memory | Available RAM for CPU |
 |---|---:|---:|

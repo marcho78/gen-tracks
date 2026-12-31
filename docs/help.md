@@ -58,7 +58,7 @@ Press **F1** or choose **Help** in the sidebar to search these guides offline. P
 
 ## Manage the queue
 
-**Ctrl+3** · See which take is rendering, pause the queue, retry a failed job or cancel a request. Flash can preview part of a render when streaming is enabled. The resource panel shows memory use and active model workers.
+**Ctrl+3** · See which take is rendering, pause the queue, retry a failed job or cancel a request. Flash can preview part of a render when streaming is enabled. The resource panel shows memory use and active model workers. When you reopen the app, review saved jobs and choose Resume queue when ready. A render running in another window continues.
 
 ## Recover from a failed render
 
@@ -110,7 +110,7 @@ Press **F1** or choose **Help** in the sidebar to search these guides offline. P
 
 ## Broadcast
 
-**Ctrl+9** · Connect Icecast, YouTube or X. Choose one or several destinations. For video, pick a Party mode effect, radio theme, image, screen or region. Review the preview and streaming rights before going live. Stop all connections when finished.
+**Ctrl+9** · Connect Icecast, YouTube or X. Choose one or several destinations. For video, pick a Party mode effect, radio theme, image, screen or region. Zoom and pan Party mode, Radio or Cover locally. Fit shows the full frame. Review the preview and streaming rights before going live. Stop all connections when finished.
 
 ## Broadcast queue
 

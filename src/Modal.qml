@@ -4,8 +4,10 @@ import QtQuick.Layouts
 
 Popup {
     id: dialog
+    readonly property Design ui: Design { followZoom: dialog.visible }
     default property alias elements: contents.data
     property string heading: ""
+    property Item titleAccessory:null
     property string confirmText: ""
     property string cancelText: qsTr("Cancel")
     property string extraText: ""
@@ -18,12 +20,15 @@ Popup {
     property int gap: ui.px(13)
     property int inset: win.compactHeight?ui.barHeight(14):ui.px(23)
     readonly property int footerGap:win.compactHeight?8:ui.px(16)
+    // Size previews against the window limit, independent of their own implicit height.
+    readonly property int frameHeight:titleBar.implicitHeight+(footer.visible?footer.implicitHeight+footerGap:0)+2*inset+10
+    readonly property int maxBodyHeight:Math.max(1,win.height-(win.compactHeight?20:40)-frameHeight)
     signal accepted()
     signal extra()
     signal dismiss()
     padding: 0
     width: Math.min(win.width-32,targetWidth)
-    height: Math.min(win.height-(win.compactHeight?20:40), titleBar.implicitHeight + contents.implicitHeight + (footer.visible ? footer.implicitHeight + footerGap : 0) + 2*inset + 10)
+    height: frameHeight+Math.min(maxBodyHeight,contents.implicitHeight)
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     modal: true
@@ -57,6 +62,12 @@ Popup {
                 font.pixelSize: ui.px(21)
                 font.weight: Font.Bold
                 Layout.fillWidth: true
+            }
+            LayoutItemProxy {
+                target:dialog.titleAccessory
+                visible:!!target
+                Layout.fillWidth:true
+                Layout.maximumWidth:dialog.width*0.58
             }
             Btn { symbol: "x"; hint: qsTr("Close"); onClicked: dialog.requestClose() }
         }

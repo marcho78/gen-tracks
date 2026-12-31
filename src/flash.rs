@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Write},
     net::TcpListener,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -57,7 +57,7 @@ impl Flash {
         let project = config.flash();
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
         let origin = format!("http://127.0.0.1:{port}");
-        let mut command = Command::new(flash_bin(&project));
+        let mut command = Worker::model_command(flash_bin(&project));
         command
             .current_dir(&project)
             .args(["serve", "--model", "flash", "--port"])

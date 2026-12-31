@@ -17,6 +17,7 @@ Rectangle {
         &&win.pending.some(j=>j.recipe.model==="dj-mix"&&j.state==="queued")
         &&win.pending.every(j=>j.batch===win.pending[0].batch)
     readonly property bool compact:width<ui.px(875)
+    readonly property int resourceHeight:resourceRow.implicitHeight+ui.px(10)
     readonly property int remaining:{
         if(win.paused||!win.pending.length)return 0
         let total=0
@@ -31,7 +32,7 @@ Rectangle {
         }
         return Math.ceil(total)
     }
-    implicitHeight:content.implicitHeight+ui.px(24)
+    implicitHeight:content.implicitHeight+ui.px(win.compactHeight?12:24)
     radius:ui.panel;color:ui.raised;border.color:ui.line
     function sample(){
         if(!visible||reading||win.page!=="queue")return
@@ -68,8 +69,9 @@ Rectangle {
         id:content
         anchors.left:parent.left;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
         anchors.margins:ui.px(16)
-        spacing:ui.px(10)
+        spacing:ui.px(win.compactHeight?5:10)
         RowLayout {
+            id:resourceRow
             Layout.fillWidth:true;spacing:ui.px(13)
             ColumnLayout {
                 Layout.fillWidth:true

@@ -18,24 +18,32 @@ Item {
     LayoutMirroring.childrenInherit: true
     onSamplesChanged: graph.requestPaint()
     onRailChanged: graph.requestPaint()
-    onProgressChanged: graph.requestPaint()
+    // Progress and hover only change the color at a bar boundary. Avoid
+    // redrawing every bar on each position update between two boundaries.
+    readonly property int columns: Math.max(1,Math.floor(width/pitch))
+    function filled(at) { return Math.max(0,Math.ceil(at*columns-0.5)) }
+    readonly property int playEnd: rail ? Math.round(Math.min(1,Math.max(0,progress))*width) : filled(progress)
+    readonly property int hoverEnd: rail ? Math.round(hoverAt*width) : filled(hoverAt)
+    onPlayEndChanged: graph.requestPaint()
     onRestingChanged: graph.requestPaint()
     onPlayedChanged: graph.requestPaint()
-    onHoverAtChanged: graph.requestPaint()
+    onHoverEndChanged: graph.requestPaint()
+    onColumnsChanged: graph.requestPaint()
     Canvas {
         id: graph
         anchors.fill: parent
+        renderStrategy: Canvas.Threaded
         onPaint: {
             const ctx=getContext("2d")
             ctx.clearRect(0,0,width,height)
             if(wave.rail){
-                const pos=Math.round(Math.min(1,Math.max(0,wave.progress))*width)
+                const pos=wave.playEnd
                 const y=Math.round(height/2)
                 ctx.fillStyle=wave.resting
                 ctx.fillRect(0,y-2,width,4)
-                if(wave.hoverAt>0) {
+                if(wave.hoverEnd>0) {
                     ctx.fillStyle=ui.alpha(wave.played,.4)
-                    ctx.fillRect(0,y-2,width*wave.hoverAt,4)
+                    ctx.fillRect(0,y-2,wave.hoverEnd,4)
                 }
                 ctx.fillStyle=wave.played
                 ctx.fillRect(0,y-2,pos,4)
@@ -43,14 +51,15 @@ Item {
                 return
             }
             const samples=wave.samples
-            const columns=Math.max(1,Math.floor(width/wave.pitch))
+            const columns=wave.columns
             const gap=width/columns
+            const played=wave.playEnd,hover=wave.hoverEnd
             for (let i=0;i<columns;i++) {
                 const slot=Math.floor(i*samples.length/columns)
                 const a=samples ? (samples.charCodeAt(slot)-48)/74 : 0
                 const h=Math.max(1.7,a*height*0.94)
-                const at=(i+0.5)/columns
-                ctx.fillStyle=at<wave.progress ? wave.played : at<wave.hoverAt ? ui.alpha(wave.played,0.61) : wave.resting
+                if(i===0 || i===played || i===hover)
+                    ctx.fillStyle=i<played ? wave.played : i<hover ? ui.alpha(wave.played,0.61) : wave.resting
                 ctx.beginPath()
                 ctx.roundedRect(i*gap,(height-h)/2,Math.max(1,gap*0.57),h,1.1,1.1)
                 ctx.fill()

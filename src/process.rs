@@ -4,6 +4,7 @@ use rustix::process::{
     pidfd_open, pidfd_send_signal, waitid,
 };
 use std::{
+    cell::Cell,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     os::unix::process::CommandExt,
@@ -13,9 +14,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The selected hardware failed preflight before inference began. A queued
+/// take can wait for a new device without turning into a failed render.
+#[derive(Debug)]
+pub(crate) struct DeviceBlocked(String);
+
+impl DeviceBlocked {
+    pub(crate) fn from_error(error: anyhow::Error) -> anyhow::Error {
+        Self(format!("{error:#}")).into()
+    }
+}
+
+impl std::fmt::Display for DeviceBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DeviceBlocked {}
+
 pub fn memory_failure(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
+        "not enough system memory",
+        "app memory limit",
         "outofmemoryerror",
         "cuda out of memory",
         "cuda error: out of memory",
@@ -34,12 +56,17 @@ pub fn memory_failure(text: &str) -> bool {
 
 pub struct Worker {
     child: Child,
+    last_memory_check: Option<Cell<Instant>>,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     root: tempfile::TempDir,
 }
 
 impl Worker {
+    pub fn model_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+        limits::command(program.as_ref(), memory::render_room())
+    }
+
     pub fn spawn(
         command: Command,
         root: tempfile::TempDir,
@@ -65,6 +92,10 @@ impl Worker {
         profile: Option<memory::Profile>,
         combine: bool,
     ) -> Result<Self> {
+        let inference = profile.is_some();
+        if let Some(ref profile) = profile {
+            memory::check_start(&profile.model).map_err(DeviceBlocked::from_error)?;
+        }
         let log = File::create(root.path().join("worker.log"))?;
         if combine {
             command.stdout(Stdio::from(log.try_clone()?));
@@ -101,6 +132,7 @@ impl Worker {
             .spawn()
             .context("Unable to start the model process.")?;
         let worker = Self {
+            last_memory_check: inference.then(|| Cell::new(Instant::now())),
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
             child,
@@ -121,8 +153,21 @@ impl Worker {
             )
         })
     }
-    pub fn exited(&self) -> rustix::io::Result<Option<WaitIdStatus>> {
-        self.status(WaitIdOptions::NOHANG)
+    pub fn check_memory(&self) -> Result<()> {
+        if let Some(last) = &self.last_memory_check
+            && last.get().elapsed() >= Duration::from_millis(200)
+        {
+            last.set(Instant::now());
+            memory::check_running()?;
+        }
+        Ok(())
+    }
+    pub fn exited(&self) -> Result<Option<WaitIdStatus>> {
+        let status = self.status(WaitIdOptions::NOHANG)?;
+        if status.is_none() {
+            self.check_memory()?;
+        }
+        Ok(status)
     }
     pub fn wait_success(&self) -> Result<bool> {
         Ok(self
@@ -224,11 +269,18 @@ fn tail(file: &Path) -> String {
 impl Drop for Worker {
     fn drop(&mut self) {
         let group = Pid::from_child(&self.child);
-        if let Ok(status) = self.exited() {
+        // Always reap our own process group, including under memory pressure.
+        let poll = || self.status(WaitIdOptions::NOHANG);
+        if let Ok(status) = poll() {
             if status.is_none() {
                 let _ = kill_process_group(group, Signal::INT);
                 let deadline = Instant::now() + Duration::from_secs(12);
-                while Instant::now() < deadline && matches!(self.exited(), Ok(None)) {
+                // A model ignoring SIGINT must not keep allocating during
+                // the normal shutdown grace period under memory pressure.
+                while Instant::now() < deadline
+                    && matches!(poll(), Ok(None))
+                    && (self.last_memory_check.is_none() || memory::check_running().is_ok())
+                {
                     thread::sleep(Duration::from_millis(80));
                 }
             }
@@ -241,4 +293,5 @@ impl Drop for Worker {
     }
 }
 
+mod limits;
 pub mod memory;

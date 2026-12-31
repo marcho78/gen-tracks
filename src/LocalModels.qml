@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 
 ColumnLayout {
     id: panel
@@ -9,13 +10,22 @@ ColumnLayout {
     property string gpuKey:""
     readonly property bool deviceChanged:ggufBackend!==(backend.status.config?.gguf_backend||"auto")
         ||gpuKey!==(backend.status.config?.gguf_gpu||"")
+    property string reviewId:""
+    property string reviewReason:""
     readonly property var gpuChoices:(backend.status.gpuDevices||[]).map(d=>({
-        key:"gpu:"+(d.pci||d.id),label:d.id+" · "+d.name+" · "+(d.shared?qsTr("Shared memory"):qsTr("Dedicated memory"))
+        key:"gpu:"+(d.pci||d.id),label:d.id+" · "+d.name+" · "+(d.shared?qsTr("Shared memory"):qsTr("Dedicated memory")),
+        sub:panel.budget(d)
     }))
-    readonly property var builtIn:modelFilter.entries.filter(m=>m.bundled||m.id==="minimax-gguf")
-    readonly property var device:builtIn.find(m=>m.device?.backend==="Vulkan")?.device||builtIn.find(m=>m.device)?.device
-    property bool artwork:false
-    readonly property bool images:artwork&&win.artModels.length>0
+    readonly property ModelFilter modelFilter:images?artworkFilter:musicFilter
+    readonly property var builtIn:speech?[]:modelFilter.entries.filter(m=>m.bundled||m.id==="minimax-gguf")
+    readonly property string focusId:reviewId||(images?win.artPrefs.model:musicTarget.modelId)||""
+    readonly property var focusModel:speech?null:modelFilter.entries.find(m=>m.id===focusId)
+    readonly property var device:builtIn.find(m=>m.id===focusId)?.device
+    readonly property string warning:focusModel?.deviceError||focusModel?.device?.fallback||(reviewId?reviewReason:"")
+    property string category:"music"
+    readonly property bool speech:category==="speech"
+    readonly property bool images:category==="artwork"&&win.artModels.length>0
+    readonly property bool music:!images&&!speech
     readonly property var musicTarget:referenceDialog.visible?referenceDialog:changeDialog.visible?changeDialog:djDialog.visible?djDialog:compose
     readonly property bool needsReference:referenceDialog.visible||(musicTarget===compose&&!!compose.reference)
     readonly property var info:win.installProgress
@@ -27,7 +37,39 @@ ColumnLayout {
         ||Number(!!a.requires?.length)-Number(!!b.requires?.length))
     spacing:ui.px(3)
 
-    function resetFilter(search) {modelFilter.reset("compatible",search)}
+    function resetFilter(artwork,search) {
+        reviewId=""
+        category=artwork&&win.artModels.length?"artwork":"music"
+        musicFilter.reset("compatible",images?"":search)
+        artworkFilter.reset("compatible",images?search:"")
+        speechFilter.reset()
+        list.contentY=0
+    }
+    function switchTo(next) {
+        if(category===next)return
+        reviewId=""
+        category=next
+        list.cancelFlick()
+        list.contentY=0
+    }
+    function stepTab(delta) {
+        const tabs=artTab.visible?[musicTab,speechTab,artTab]:[musicTab,speechTab]
+        const current=tabs.findIndex(tab=>tab.active)
+        const next=tabs[(current+tabs.length+(win.rtl?-delta:delta))%tabs.length]
+        next.forceActiveFocus(Qt.TabFocusReason)
+        switchTo(next.page)
+    }
+    function reviewDevice(id,reason) {
+        reviewId=id
+        reviewReason=reason
+        modelFilter.reset("all")
+    }
+    function budget(d) {
+        const required=focusModel?.minimumVram
+        const free=d.free===undefined?"":ui.gpuFreeText({free:Math.floor(d.free/1048576)})
+        if(!required||!free)return free
+        return free+" · "+qsTr("%1 MiB required for %2").arg(required/1048576).arg(focusModel.name)
+    }
     function currentStage() {
         if(win.cancelingInstall)return qsTr("Stopping…")
         switch(info.stage) {
@@ -41,83 +83,217 @@ ColumnLayout {
         }
     }
 
+    component ModelTab:Btn {
+        required property string page
+        Layout.fillWidth:true;Layout.preferredWidth:1
+        Accessible.role:Accessible.PageTab
+        Accessible.checked:active
+        active:panel.category===page
+        pad:ui.px(6);textSize:ui.sm;hint:text
+        Keys.onLeftPressed:panel.stepTab(-1)
+        Keys.onRightPressed:panel.stepTab(1)
+        onClicked:panel.switchTo(page)
+    }
     RowLayout {
         Layout.fillWidth:true;Layout.topMargin:ui.px(4)
         spacing:ui.px(6)
-        Btn {
-            objectName:"musicModels";symbol:"audio-lines";text:qsTr("Music models")
-            textSize:ui.sm;active:!panel.images;onClicked:panel.artwork=false
+        Accessible.role:Accessible.PageTabList
+        ModelTab {
+            id:musicTab;page:"music";objectName:"musicModels"
+            symbol:panel.width<ui.px(508)?"":"audio-lines";text:qsTr("Music models")
         }
-        Btn {
-            objectName:"speechModels";symbol:"mic";text:qsTr("Speech engines")
-            textSize:ui.sm;enabled:!panel.pathChanged;onClicked:podcast.engines()
+        ModelTab {
+            id:speechTab;page:"speech";objectName:"speechModels"
+            symbol:panel.width<ui.px(508)?"":"mic";text:qsTr("Speech engines")
         }
-        Btn {
-            objectName:"artworkModels";symbol:"image";text:qsTr("Artwork models")
-            textSize:ui.sm;active:panel.images;visible:win.artModels.length>0
-            onClicked:panel.artwork=true
+        ModelTab {
+            id:artTab;page:"artwork";objectName:"artworkModels"
+            symbol:panel.width<ui.px(508)?"":"image";text:qsTr("Artwork models")
+            visible:win.artModels.length>0
         }
-        Item {Layout.fillWidth:true}
         Txt {
+            Layout.preferredWidth:ui.px(85)
+            visible:panel.width>=ui.px(588)
+            horizontalAlignment:Text.AlignRight
             font.pixelSize:ui.sm;color:ui.muted
-            text:qsTr("%1 active").arg(panel.images?win.artModels.filter(m=>m.enabled).length:win.modelCount)
+            text:qsTr("%1 enabled").arg(panel.speech?podcast.enginesList.filter(e=>e.ready).length:
+                panel.images?win.artModels.filter(m=>m.enabled).length:win.modelCount)
         }
     }
-    ModelFilter {
-        id:modelFilter
-        prefix:"model"
+    component TabFilter:ModelFilter {
         Layout.fillWidth:true;Layout.topMargin:ui.px(4);Layout.bottomMargin:ui.px(3)
-        entries:panel.images?win.artModels:changeDialog.visible?panel.ordered.filter(m=>ui.supportsSection(m)):panel.ordered
+        Layout.fillHeight:false
         installing:win.installingId
     }
-    RowLayout {
-        visible:panel.builtIn.length>0
-        Layout.fillWidth:true;Layout.leftMargin:ui.px(3)
-        Txt {
-            font.pixelSize:ui.sm;color:ui.soft
-            text:qsTr("Built-in engines")
-        }
-        Txt {
-            Layout.fillWidth:true;elide:Text.ElideRight
-            font.pixelSize:ui.sm;color:panel.deviceChanged?ui.orange:ui.muted
-            text:panel.deviceChanged?qsTr("Save to check this device."):panel.device?.name||""
-        }
-        Pick {
-            objectName:"ggufBackend"
-            enabled:!win.installingId&&!panel.builtIn.some(m=>m.id===win.running?.recipe.model)
-            Accessible.name:qsTr("Device for built-in engines")
-            Layout.maximumWidth:Math.min(panel.width*0.48,ui.px(345))
-            menuWidth:ui.px(530)
-            items:[{key:"auto",label:qsTr("Automatic")},{key:"vulkan",label:"Vulkan"},{key:"cpu",label:"CPU"}]
-                .concat(panel.gpuChoices)
-            value:panel.ggufBackend==="vulkan"&&panel.gpuKey?"gpu:"+panel.gpuKey:panel.ggufBackend
-            placeholder:qsTr("GPU unavailable")
-            hint:text
-            onSelected:key=>{
-                panel.gpuKey=key.startsWith("gpu:")?key.slice(4):""
-                panel.ggufBackend=panel.gpuKey?"vulkan":key
+    TabFilter {
+        id:musicFilter
+        prefix:"model";visible:panel.music
+        entries:changeDialog.visible?panel.ordered.filter(m=>ui.supportsSection(m)):panel.ordered
+    }
+    TabFilter {
+        id:artworkFilter
+        prefix:"model";visible:panel.images
+        entries:win.artModels
+    }
+    TabFilter {
+        id:speechFilter
+        prefix:"speech";visible:panel.speech
+        entries:podcast.enginesList
+        installing:podcast.installId
+    }
+    Flickable {
+        id:list
+        objectName:"localModelList"
+        Layout.fillWidth:true;Layout.fillHeight:true
+        implicitHeight:ui.px(win.compactHeight?42:116)
+        clip:true
+        boundsBehavior:Flickable.StopAtBounds
+        contentWidth:width
+        contentHeight:rows.implicitHeight
+        ScrollBar.vertical:ScrollBar {width:6;policy:list.contentHeight>list.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff}
+        ColumnLayout {
+            id:rows
+            width:Math.max(0,list.width-ui.px(9))
+            spacing:ui.px(3)
+            SpeechEngineList {
+                Layout.fillWidth:true
+                visible:panel.speech
+                desk:podcast
+                filter:speechFilter
+                pathChanged:panel.pathChanged
             }
-            textSize:ui.sm;pad:8
+            RowLayout {
+                visible:panel.builtIn.length>0
+                Layout.fillWidth:true;Layout.leftMargin:ui.px(3)
+                Txt {
+                    font.pixelSize:ui.sm;color:ui.soft
+                    text:qsTr("Built-in engines")
+                }
+                Txt {
+                    Layout.fillWidth:true;elide:Text.ElideRight
+                    font.pixelSize:ui.sm;color:panel.deviceChanged?ui.orange:ui.muted
+                    objectName:"selectedModelGpu"
+                    text:panel.deviceChanged?qsTr("Save to check this device."):panel.device?.name||""
+                }
+                Pick {
+                    objectName:"ggufBackend"
+                    enabled:!win.installingId&&!panel.builtIn.some(m=>m.id===win.running?.recipe.model)
+                    Accessible.name:qsTr("Device for built-in engines")
+                    Layout.maximumWidth:Math.min(panel.width*0.48,ui.px(345))
+                    menuWidth:ui.px(530)
+                    items:[{key:"auto",label:qsTr("Automatic"),sub:qsTr("Dedicated GPU, then integrated GPU, then CPU")}]
+                        .concat(panel.gpuChoices,[{key:"vulkan",label:"Vulkan",disabled:!panel.gpuChoices.length,
+                            sub:panel.gpuChoices.length?qsTr("Choose an available GPU automatically"):qsTr("Not detected")},
+                            {key:"cpu",label:"CPU",sub:panel.focusModel?.minimumRam?
+                                qsTr("%1 GiB of available RAM required").arg(panel.focusModel.minimumRam/1073741824):""}])
+                    value:panel.ggufBackend==="vulkan"&&panel.gpuKey?"gpu:"+panel.gpuKey:panel.ggufBackend
+                    placeholder:qsTr("GPU unavailable")
+                    hint:text
+                    onSelected:key=>{
+                        panel.reviewReason=""
+                        panel.gpuKey=key.startsWith("gpu:")?key.slice(4):""
+                        panel.ggufBackend=panel.gpuKey?"vulkan":key
+                    }
+                    textSize:ui.sm;pad:8
+                }
+            }
+            Txt {
+                visible:!!backend.status.deviceOverrides?.length&&panel.builtIn.length>0
+                Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
+                font.pixelSize:ui.sm;color:ui.orange
+                text:qsTr("Environment settings take priority over saved choices (%1).").arg((backend.status.deviceOverrides||[]).join(", "))
+            }
+            Rectangle {
+                objectName:"deviceNotice"
+                Layout.fillWidth:true
+                visible:!!panel.focusModel&&!panel.deviceChanged&&(!!panel.warning||!!panel.reviewId)
+                color:ui.alpha(panel.warning?ui.orange:ui.active,0.09)
+                implicitHeight:noticeBody.implicitHeight+ui.px(20)
+                radius:ui.radius
+                RowLayout {
+                    id:noticeBody
+                    anchors.fill:parent;anchors.margins:ui.px(10)
+                    ColumnLayout {
+                        Layout.fillWidth:true;spacing:ui.px(4)
+                        Txt {
+                            objectName:"deviceNoticeTitle"
+                            Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
+                            color:panel.warning?ui.orange:ui.active;font.weight:Font.DemiBold
+                            text:panel.focusModel?.deviceError?qsTr("%1 cannot start on this device").arg(panel.focusModel.name):
+                                panel.focusModel?.device?qsTr("%1 on %2").arg(panel.focusModel.name).arg(ui.deviceName(panel.focusModel.device)):""
+                        }
+                        Txt {
+                            objectName:"deviceNoticeReason"
+                            visible:!!text;Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
+                            font.pixelSize:ui.sm;color:ui.soft;text:panel.warning
+                        }
+                    }
+                    Btn {
+                        symbol:"refresh-cw";hint:qsTr("Rescan devices");kind:"plain"
+                        onClicked:{panel.reviewReason="";backend.request({op:"scanModels"})}
+                    }
+                }
+            }
+            Repeater {
+                model:panel.speech?[]:panel.reviewId?modelFilter.results.slice().sort((a,b)=>Number(b.id===panel.reviewId)-Number(a.id===panel.reviewId)):modelFilter.results
+                delegate: ModelRow {}
+            }
+            Divider {Layout.fillWidth:true; Layout.topMargin:ui.px(7);visible:panel.images}
+            Flip {
+                objectName:"automaticArtwork"
+                Layout.fillWidth:true;Layout.topMargin:ui.px(5)
+                visible:panel.images
+                on:!!win.artPrefs.automatic
+                enabled:!panel.pathChanged && (on||ui.usableLocal(win.defaultArt))
+                text:qsTr("Generate covers for new tracks")
+                onToggledTo:b=>win.configureArt(win.artPrefs.model,b)
+            }
+            Txt {
+                visible:panel.images;Layout.fillWidth:true;wrapMode:Text.Wrap
+                font.pixelSize:ui.sm;color:ui.muted;elide:Text.ElideNone
+                text:qsTr("After music finishes, %1 draws one cover per new track. You can also generate covers manually.").arg(ui.model(win.artPrefs.model))
+            }
+            Txt {
+                visible:!!win.installingId;Layout.fillWidth:true;wrapMode:Text.Wrap
+                font.pixelSize:ui.sm;color:ui.soft
+                text:panel.info.total?ui.modelSize(panel.info.received)+" / "+ui.modelSize(panel.info.total)+"  ·  "+panel.info.detail:
+                    panel.info.detail||qsTr("Checking installation")
+            }
+            RowLayout {
+                Layout.fillWidth:true;visible:!!win.installIssue.id
+                Glyph {name:"circle-alert";edge:ui.px(17);tint:ui.orange}
+                Txt {
+                    Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
+                    font.pixelSize:ui.sm;color:ui.orange
+                    text:win.installIssue.message||""
+                }
+                Btn {symbol:"x";hint:qsTr("Close");onClicked:win.installIssue={}}
+            }
+            Txt {
+                visible:!panel.speech&&!win.installingId&&!win.installIssue.id;Layout.fillWidth:true
+                wrapMode:Text.Wrap;font.pixelSize:ui.sm;color:ui.muted;Layout.topMargin:ui.px(5)
+                text:panel.images?qsTr("Turning off an artwork model cancels its pending covers. Your files and music stay in place."):
+                    qsTr("Turning a model off keeps its files, tracks and queued jobs.")
+            }
+            Divider {Layout.fillWidth:true;visible:panel.music;Layout.topMargin:ui.px(7)}
+            RowLayout {
+                Layout.fillWidth:true;visible:panel.music
+                Tagline {text:qsTr("Local tools")}
+                Item {Layout.fillWidth:true}
+                Repeater {
+                    model:[{name:"5Hz 0.6B",ready:backend.status.assistant?.small},
+                           {name:"5Hz 1.7B",ready:backend.status.assistant?.large},
+                           {name:"Demucs",ready:backend.status.stems?.ready}]
+                    delegate:RowLayout {
+                        id:toolRow
+                        required property var modelData
+                        spacing:5;Layout.leftMargin:6
+                        Glyph {name:toolRow.modelData.ready?"check":"x";edge:ui.px(14);tint:toolRow.modelData.ready?ui.green:ui.orange}
+                        Txt {text:toolRow.modelData.name;color:ui.soft;font.pixelSize:ui.sm}
+                    }
+                }
+            }
         }
-    }
-    Repeater {
-        model:modelFilter.results
-        delegate: ModelRow {}
-    }
-    Divider {Layout.fillWidth:true; Layout.topMargin:ui.px(7);visible:panel.images}
-    Flip {
-        objectName:"automaticArtwork"
-        Layout.fillWidth:true;Layout.topMargin:ui.px(5)
-        visible:panel.images
-        on:!!win.artPrefs.automatic
-        enabled:!panel.pathChanged && (on||ui.usableLocal(win.defaultArt))
-        text:qsTr("Generate covers for new tracks")
-        onToggledTo:b=>win.configureArt(win.artPrefs.model,b)
-    }
-    Txt {
-        visible:panel.images;Layout.fillWidth:true;wrapMode:Text.Wrap
-        font.pixelSize:ui.sm;color:ui.muted;elide:Text.ElideNone
-        text:qsTr("After music finishes, %1 draws one cover per new track. You can also generate covers manually.").arg(ui.model(win.artPrefs.model))
     }
     component ModelRow:Rectangle {
             id:row
@@ -150,7 +326,7 @@ ColumnLayout {
                         Layout.fillWidth:true; font.pixelSize:ui.sm;color:row.working?ui.active:row.modelData.compatible===false?ui.orange:ui.muted
                         text:row.working?panel.currentStage():row.gguf&&panel.deviceChanged?qsTr("Save to check this device."):win.warm.model===row.key?
                             (win.warm.state==="ready"?qsTr("Ready for the next take"):qsTr("Starting…")):
-                            win.running?.recipe.model===row.key?ui.stage(win.running.stage):ui.modelDescription(row.modelData,modelFilter.target!=="compatible")
+                            win.running?.recipe.model===row.key?ui.stage(win.running.stage):ui.modelDescription(row.modelData,!row.gguf&&modelFilter.target!=="compatible")
                     }
                 }
                 Txt {visible:row.art&&row.current; text:qsTr("Default");font.pixelSize:ui.sm;color:ui.active}
@@ -222,27 +398,5 @@ ColumnLayout {
                     }
                 }
             }
-    }
-    Txt {
-        visible:!!win.installingId;Layout.fillWidth:true;wrapMode:Text.Wrap
-        font.pixelSize:ui.sm;color:ui.soft
-        text:panel.info.total?ui.modelSize(panel.info.received)+" / "+ui.modelSize(panel.info.total)+"  ·  "+panel.info.detail:
-            panel.info.detail||qsTr("Checking installation")
-    }
-    RowLayout {
-        Layout.fillWidth:true;visible:!!win.installIssue.id
-        Glyph {name:"circle-alert";edge:ui.px(17);tint:ui.orange}
-        Txt {
-            Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
-            font.pixelSize:ui.sm;color:ui.orange
-            text:win.installIssue.message||""
-        }
-        Btn {symbol:"x";hint:qsTr("Close");onClicked:win.installIssue={}}
-    }
-    Txt {
-        visible:!win.installingId&&!win.installIssue.id;Layout.fillWidth:true
-        wrapMode:Text.Wrap;font.pixelSize:ui.sm;color:ui.muted;Layout.topMargin:ui.px(5)
-        text:panel.images?qsTr("Turning off an artwork model cancels its pending covers. Your files and music stay in place."):
-            qsTr("Turning a model off keeps its files, tracks and queued jobs.")
     }
 }

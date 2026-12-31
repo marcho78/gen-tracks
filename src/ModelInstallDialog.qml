@@ -27,16 +27,20 @@ Modal {
         close()
     }
     Rectangle {
-        Layout.fillWidth:true;implicitHeight:ui.px(74);radius:ui.radius;color:ui.base
+        Layout.fillWidth:true;implicitHeight:Math.max(ui.px(74),fileInfo.implicitHeight+ui.px(26));radius:ui.radius;color:ui.base
         RowLayout {
             anchors.fill:parent;anchors.margins:ui.px(13);spacing:ui.px(14)
             Glyph {edge:ui.px(28);name:ui.modelIcon(dialog.entry.id);tint:ui.modelColor(dialog.entry.id)}
             ColumnLayout {
+                id:fileInfo
                 Layout.fillWidth:true;spacing:ui.px(4)
                 Txt {
-                    Layout.fillWidth:true;font.weight:Font.DemiBold
-                    text:dialog.entry.downloadBytes?qsTr("%1 of model weights").arg(ui.modelSize(dialog.entry.downloadBytes))
-                         :qsTr("Check existing model files")
+                    objectName:"modelDownloadSize"
+                    Layout.fillWidth:true;font.weight:Font.DemiBold;wrapMode:Text.Wrap;elide:Text.ElideNone
+                    text:!dialog.entry.downloadBytes?qsTr("Check existing model files"):
+                        dialog.entry.downloadBytes<dialog.entry.weightBytes?
+                            qsTr("%1 left to download · %2 total").arg(ui.modelSize(dialog.entry.downloadBytes)).arg(ui.modelSize(dialog.entry.weightBytes)):
+                            qsTr("%1 of model weights").arg(ui.modelSize(dialog.entry.downloadBytes))
                 }
                 Txt {
                     Layout.fillWidth:true;elide:Text.ElideMiddle;text:dialog.entry.path||""

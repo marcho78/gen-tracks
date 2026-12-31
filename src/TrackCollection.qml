@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: shelf
+    readonly property Design ui: Design { followZoom: shelf.visible && !shelf.managing }
     property string query: ""
     property bool choosing: false
     property var marked: []
@@ -142,7 +143,7 @@ ColumnLayout {
         return index
     }
     readonly property var rows: {
-        let items=managing?manager.filtered:shelf.inPlaylist?win.playlist.members.map(i=>win.trackMap[i]).filter(t=>t&&!t.meta.trashed&&t.meta.review!=="archive")
+        let items=managing?manager.filtered():shelf.inPlaylist?win.playlist.members.map(i=>win.trackMap[i]).filter(t=>t&&!t.meta.trashed&&t.meta.review!=="archive")
             :win.page==="album"?(win.albums[win.albumName]||[]).slice()
             :win.page==="review"?win.availableTracks.filter(t=>(t.meta.review||"")===reviewTab)
             :shelf.bin?win.tracks.filter(t=>t.meta.trashed):win.activeTracks.slice()
@@ -267,7 +268,7 @@ ColumnLayout {
             visible:!shelf.studio
             text:qsTr("%Ln tracks","",shelf.rows.length)
             Layout.fillWidth:shelf.tight
-            Layout.maximumWidth:implicitWidth
+            Layout.maximumWidth:Math.ceil(implicitWidth)
             color:ui.muted;font.pixelSize:ui.px(13)
         }
         Btn {
@@ -395,14 +396,12 @@ ColumnLayout {
                 else win.go(win.page==="all"?"studio":"all")
             }
         }
-        ListView {
+        TrackListView {
             id:list
             objectName:"trackList"
             anchors.fill:parent
             visible:!win.gridMode&&shelf.rows.length
-            model:visible?shelf.stableRows:[]
-            clip:true
-            boundsBehavior:Flickable.StopAtBounds
+            entries:shelf.stableRows
             ScrollBar.vertical: ScrollBar {width:6}
             cacheBuffer:200
             delegate: TrackLine {
@@ -417,6 +416,7 @@ ColumnLayout {
         }
         GridView {
             id:tiles
+            reuseItems:true
             objectName:"trackGrid"
             anchors.fill:parent
             anchors.rightMargin:-gap

@@ -2,22 +2,17 @@
 //! user tags. Nothing in this module edits existing tracks or deletes audio.
 use crate::{domain::Track, library::Library, listen};
 use anyhow::{Context, Result, ensure};
+use gen_tracks_spectrum::{BANDS, FRAMES, RATE, Spectrum};
 use rusqlite::{OptionalExtension, params};
-use rustfft::{FftPlanner, num_complex::Complex32};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    f32::consts::TAU,
     fs,
     os::unix::fs::MetadataExt,
     path::Path,
     process::{Command, Stdio},
 };
 
-const RATE: usize = 12000;
-const WINDOW: usize = 4096;
-const FRAMES: usize = 96;
-const BANDS: usize = 12;
 const CACHE_VERSION: u8 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -206,54 +201,11 @@ fn tempo(pcm: &[f32]) -> Option<u16> {
 }
 
 fn describe(pcm: &[f32], digest: String, lufs: Option<f64>) -> Profile {
-    let mut timbre = [0.; BANDS];
-    let mut chroma = [0.; 12];
-    let mut slices = vec![[0.; BANDS]; FRAMES];
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(WINDOW);
-    let mut frame = vec![Complex32::default(); WINDOW];
-    let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
-    let mut magnitudes = vec![0.; WINDOW / 2];
-    let window: Vec<_> = (0..WINDOW)
-        .map(|i| 0.5 - 0.5 * (i as f32 * TAU / WINDOW as f32).cos())
-        .collect();
-    // Half-octave-like bands, including the sub and upper percussion ranges.
-    let limits = [
-        60., 95., 150., 230., 350., 530., 800., 1200., 1800., 2700., 4050.,
-    ];
-    let hz = RATE as f32 / WINDOW as f32;
-    let bins: Vec<_> = (0..WINDOW / 2)
-        .map(|i| limits.partition_point(|&n| n < hz * i as f32))
-        .collect();
-    for (idx, chunk) in pcm.windows(WINDOW).step_by(1024).enumerate() {
-        for ((z, &sample), &w) in frame.iter_mut().zip(chunk).zip(&window) {
-            *z = Complex32::new(sample * w, 0.);
-        }
-        fft.process_with_scratch(&mut frame, &mut scratch);
-        let mut bands = [0.; BANDS];
-        for (i, (v, z)) in magnitudes.iter_mut().zip(&frame).enumerate() {
-            *v = z.norm();
-            bands[bins[i]] += z.norm_sqr();
-        }
-        let slice = &mut slices[(idx * 1024 * FRAMES / pcm.len()).min(FRAMES - 1)];
-        for (b, n) in bands.into_iter().enumerate() {
-            let power = n.sqrt();
-            timbre[b] += power;
-            slice[b] += power;
-        }
-        for i in 20..760 {
-            let (left, middle, right) = (magnitudes[i - 1], magnitudes[i], magnitudes[i + 1]);
-            if middle < 0.01 || middle <= left || middle < right {
-                continue;
-            }
-            let shift = 0.5 * (left - right) / (left - 2. * middle + right);
-            let frequency = (i as f32 + shift) * hz;
-            let midi = 69. + 12. * (frequency / 440.).log2();
-            let note = (midi.round() as i32).rem_euclid(12) as usize;
-            let weight = 1. - (midi.round() - midi).abs();
-            chroma[note] += middle * weight / (1. + frequency / 1000.);
-        }
-    }
+    let Spectrum {
+        mut timbre,
+        mut chroma,
+        slices,
+    } = gen_tracks_spectrum::measure(pcm);
     normalize(&mut timbre);
     normalize(&mut chroma);
     let texture = slices
@@ -488,6 +440,7 @@ pub fn analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
     #[test]
     fn strong_claps_and_offbeat_hats_do_not_set_the_tempo() {
         for bpm in [62, 72, 90, 122, 124, 132] {

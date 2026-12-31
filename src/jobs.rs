@@ -37,6 +37,21 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Job> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    Idle,
+    Release,
+    LowMemory,
+    Started(i64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reopened {
+    Idle,
+    Following,
+    Paused,
+}
+
 impl Library {
     pub fn enqueue(
         &mut self,
@@ -301,7 +316,16 @@ impl Library {
             .db
             .query_row(&format!("{SELECT} WHERE id=?1"), [id], parse)?)
     }
+    #[cfg(test)]
     pub fn claim(&mut self) -> Result<Option<Job>> {
+        match self.claim_next(u64::MAX, None)? {
+            Claim::Started(id) => Ok(Some(self.job(id)?)),
+            Claim::Idle => Ok(None),
+            Claim::LowMemory | Claim::Release => unreachable!(),
+        }
+    }
+
+    pub(crate) fn claim_next(&mut self, local_room: u64, prepared: Option<&str>) -> Result<Claim> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
         // A missing input blocks its master, even if the queue was reordered.
         // This is a dependency, not another failed render for auto-pause.
@@ -313,30 +337,115 @@ impl Library {
                              AND j.state IN ('failed','canceled')))",
             [now()],
         )?;
-        let id: Option<i64> = tx
+        let next: Option<(i64, String)> = tx
             .query_row(
-                "SELECT id FROM jobs WHERE state='queued'
+                "SELECT id,coalesce(json_extract(recipe,'$.model'),'') FROM jobs WHERE state='queued'
                 AND NOT EXISTS (SELECT 1 FROM dj_sets d JOIN jobs part ON part.batch=d.batch
                     WHERE d.mix_job=jobs.id AND part.id<>d.mix_job AND part.state<>'complete')
                 AND NOT EXISTS (SELECT 1 FROM settings WHERE key='paused' AND value='true')
                 AND NOT EXISTS (SELECT 1 FROM jobs WHERE state IN ('running','canceling'))
                 ORDER BY position,id LIMIT 1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(id) = id {
+        // Decide on the same row we would claim, under the same transaction.
+        // A blocked local take keeps its position, seed and original timestamps.
+        let claim = if let Some((id, model)) = next {
+            // Make the caller release the old worker outside the transaction.
+            // It will measure memory and read the head of the queue again.
+            if prepared.is_some_and(|old| old != model) {
+                tx.commit()?;
+                return Ok(Claim::Release);
+            }
+            // A reusable worker already owns its weights. Single-take engines
+            // still have stages to load even after a successful Prepare.
+            let loads_weights = prepared.is_none() || crate::models::single_take(&model);
+            if model != crate::dj::MIX
+                && crate::cloud::model(&model).is_none()
+                && (local_room == 0
+                    || (loads_weights && local_room < crate::models::staging_bytes(&model)))
+            {
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES('paused','true')
+                    ON CONFLICT(key) DO UPDATE SET value='true'",
+                    [],
+                )?;
+                tx.commit()?;
+                return Ok(Claim::LowMemory);
+            }
             tx.execute(
                 "UPDATE jobs SET state='running',started=?,
                     stage=CASE WHEN id IN (SELECT mix_job FROM dj_sets) THEN 'levels' ELSE 'loading' END WHERE id=?",
                 params![now(), id],
             )?;
+            Claim::Started(id)
+        } else {
+            Claim::Idle
+        };
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    // A GPU can disappear or lose its free memory after submission. Leave
+    // the take in place and do not undo a concurrent Stop or Cancel.
+    pub(crate) fn pause_blocked(&mut self, id: i64) -> Result<bool> {
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let waiting = tx.execute(
+            "UPDATE jobs SET state='queued',started=0,stage='',progress=0
+             WHERE id=?1 AND state='running'",
+            [id],
+        )? == 1;
+        if waiting {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES('paused','true')
+                 ON CONFLICT(key) DO UPDATE SET value='true'",
+                [],
+            )?;
         }
         tx.commit()?;
-        id.map(|i| self.job(i)).transpose()
+        Ok(waiting)
+    }
+
+    // Opening the desktop is never a request to generate. Only the owner of
+    // render.lock can distinguish an interrupted take from a live CLI worker.
+    pub(crate) fn reopen_queue(&mut self) -> Result<Reopened> {
+        let pending: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE state IN ('queued','running','canceling'))
+                OR EXISTS(SELECT 1 FROM cover_queue)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(Reopened::Idle);
+        }
+        let Some(_lock) = crate::local::gpu_lock(self)? else {
+            return Ok(Reopened::Following);
+        };
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        Self::recover(&tx)?;
+        tx.execute(
+            "UPDATE cover_queue SET stage='queued',progress=0 WHERE stage<>'queued' OR progress<>0",
+            [],
+        )?;
+        let paused = tx.execute(
+            "INSERT INTO settings(key,value) SELECT 'paused','true'
+             WHERE EXISTS(SELECT 1 FROM jobs WHERE state='queued') OR EXISTS(SELECT 1 FROM cover_queue)
+             ON CONFLICT(key) DO UPDATE SET value='true' WHERE settings.value<>'true'",
+            [],
+        )? > 0;
+        tx.commit()?;
+        Ok(if paused {
+            Reopened::Paused
+        } else {
+            Reopened::Idle
+        })
     }
     pub fn recover_jobs(&self) -> Result<usize> {
-        Ok(self.db.execute("UPDATE jobs SET
+        Self::recover(&self.db)
+    }
+    fn recover(db: &rusqlite::Connection) -> Result<usize> {
+        Ok(db.execute("UPDATE jobs SET
           error=CASE WHEN state='running' THEN 'Generation was interrupted. Retry to use the same settings.' ELSE '' END,
           state=CASE WHEN state='running' THEN 'failed' ELSE 'canceled' END,finished=? WHERE state IN ('running','canceling')",[now()])?)
     }
@@ -585,6 +694,146 @@ mod tests {
         let t = db.track(tracks[4])?;
         assert_eq!((t.batch, t.take, t.total), (ids[0], 5, 6));
         assert_eq!(t.recipe.parent, Some(parent));
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_an_idle_batch_and_unfinished_cover_never_starts_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        assert_eq!(lib.reopen_queue()?, Reopened::Idle);
+        assert_eq!(lib.get::<bool>("paused")?, None);
+        let ids = lib.enqueue(
+            Recipe {
+                prompt: "Soft strings".into(),
+                ..Recipe::default()
+            },
+            2,
+            None,
+            &[],
+        )?;
+        lib.db.execute_batch(
+            "INSERT INTO tracks(path,added,document) VALUES('sample.flac',1,'{}');
+             INSERT INTO cover_queue(track,model,cover,stage,progress) VALUES(last_insert_rowid(),'flux',1,'drawing',0.5);"
+        )?;
+        assert_eq!(lib.reopen_queue()?, Reopened::Paused);
+        assert_eq!(lib.reopen_queue()?, Reopened::Idle);
+        assert_eq!(lib.claim_next(u64::MAX, None)?, Claim::Idle);
+        assert_eq!(lib.cover_queue()?["stage"], "queued");
+        assert_eq!(lib.cover_queue()?["progress"], 0.);
+        for id in ids {
+            assert_eq!(lib.job(id)?.started, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_failure_after_claim_does_not_consume_or_revive_a_take() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        let ids = lib.enqueue(
+            Recipe {
+                model: "sa3-small".into(),
+                prompt: "Soft strings".into(),
+                seed: Some(42),
+                ..Recipe::default()
+            },
+            2,
+            None,
+            &[],
+        )?;
+        let before = lib.snapshot()?;
+        let first = lib.claim()?.context("first take")?;
+        assert!(lib.progress(first.id, "loading", 0.01)?);
+        assert!(lib.pause_blocked(first.id)?);
+        assert_eq!(lib.snapshot()?["jobs"], before["jobs"]);
+        assert_eq!(lib.get::<bool>("paused")?, Some(true));
+        lib.set("paused", &false)?;
+        assert_eq!(lib.claim_next(u64::MAX, None)?, Claim::Started(ids[0]));
+        lib.cancel_job(ids[0])?;
+        assert!(!lib.pause_blocked(ids[0])?);
+        assert_eq!(lib.job(ids[0])?.state, "canceling");
+        assert_eq!(lib.get::<bool>("paused")?, Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn memory_pause_preserves_the_entire_waiting_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        let ids = lib.enqueue(
+            Recipe {
+                model: "minimax-gguf".into(),
+                prompt: "Soft strings".into(),
+                seed: Some(42),
+                ..Recipe::default()
+            },
+            23,
+            None,
+            &[],
+        )?;
+        let before = lib.snapshot()?;
+        let required = crate::models::staging_bytes("minimax-gguf");
+        assert!(required > crate::models::staging_bytes("sa3-small"));
+        assert_eq!(lib.claim_next(0, Some("flash"))?, Claim::Release);
+        assert_ne!(lib.get::<bool>("paused")?, Some(true));
+        assert_eq!(lib.snapshot()?["jobs"], before["jobs"]);
+        assert_eq!(
+            lib.claim_next(required - 1, Some("minimax-gguf"))?,
+            Claim::LowMemory
+        );
+        assert_eq!(lib.get::<bool>("paused")?, Some(true));
+        assert_eq!(lib.snapshot()?["jobs"], before["jobs"]);
+        assert_eq!(lib.claim_next(required, None)?, Claim::Idle);
+        lib.set("paused", &false)?;
+        assert_eq!(lib.claim_next(required, None)?, Claim::Started(ids[0]));
+        assert_eq!(lib.claim_next(required, None)?, Claim::Idle);
+        assert_eq!(lib.job(ids[1])?.started, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_warm_worker_can_be_reused_or_released_before_claim() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        let ids = lib.enqueue(
+            Recipe {
+                model: "flash".into(),
+                prompt: "Soft strings".into(),
+                ..Recipe::default()
+            },
+            1,
+            None,
+            &[],
+        )?;
+        let required = crate::models::staging_bytes("flash");
+        assert!(required > 1);
+        assert_eq!(lib.claim_next(0, Some("sft"))?, Claim::Release);
+        assert_eq!(lib.job(ids[0])?.started, 0);
+        assert_eq!(
+            lib.claim_next(required - 1, Some("flash"))?,
+            Claim::Started(ids[0])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pressure_does_not_block_a_cloud_take() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        let ids = lib.enqueue(
+            Recipe {
+                model: crate::cloud::MODELS[0].id.into(),
+                prompt: "Soft strings".into(),
+                ..Recipe::default()
+            },
+            1,
+            None,
+            &[],
+        )?;
+        // Only claim the row. Never contact a provider.
+        assert_eq!(lib.claim_next(0, None)?, Claim::Started(ids[0]));
+        assert_ne!(lib.get::<bool>("paused")?, Some(true));
         Ok(())
     }
 

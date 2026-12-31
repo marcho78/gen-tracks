@@ -35,8 +35,10 @@ ColumnLayout {
         }
         Btn {
             objectName:panel.prefix+"Preset"
+            Layout.fillWidth:true
             Layout.preferredWidth:ui.px(panel.compact?124:172)
-            text:listening.curve.name
+            Layout.maximumWidth:Layout.preferredWidth
+            text:listening.curve.name;hint:text
             textSize:panel.compact?ui.sm:ui.body
             implicitHeight:panel.button;kind:"outline";pad:6
             arrow:!panel.compact

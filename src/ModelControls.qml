@@ -41,7 +41,8 @@ Modal {
             op==="restart"?qsTr("Discard progress on this take and start it again with the same settings. Other waiting tracks keep their order."):
             qsTr("Cancel the current take and pause the queue. You can retry this take later."),op==="restart"?qsTr("Restart"):qsTr("Stop model"),send)
         else if(op==="start"&&win.warm.model&&win.warm.model!==model)
-            win.ask(qsTr("Switch models?"),qsTr("This releases %1 before starting %2.").arg(ui.model(win.warm.model)).arg(ui.model(model)),qsTr("Switch"),send,false)
+            win.ask(qsTr("Switch models?"),qsTr("This releases %1 before starting %2.").arg(ui.model(win.warm.model)).arg(ui.model(model)),qsTr("Switch"),()=>win.checkDevices([model],send),false)
+        else if(op==="start")win.checkDevices([model],send)
         else send()
     }
     Connections {

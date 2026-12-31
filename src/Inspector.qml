@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: panel
+    readonly property Design ui: Design { followZoom: visible }
     property var track:null
     property bool inlinePanel:true
     readonly property var r: track ? track.recipe : null

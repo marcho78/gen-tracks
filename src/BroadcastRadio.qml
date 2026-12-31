@@ -9,7 +9,7 @@ Rectangle {
     required property var desk
     readonly property bool animate:visible&&desk.animate
     readonly property var levels:animate?desk.air.spectrum.levels:[]
-    readonly property int margin:Math.round(width*.065)
+    readonly property int margin:Math.round(Math.min(width*.065,height*.10))
     color:"#10121b"
     Image {
         anchors.fill:parent

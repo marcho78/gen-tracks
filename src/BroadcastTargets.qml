@@ -6,11 +6,11 @@ ColumnLayout {
     id:panel
     required property var desk
     readonly property var air:desk.air
-    readonly property int inset:ui.px(16)
+    readonly property int inset:ui.px(win.compactHeight?12:16)
     property bool expanded:false
     readonly property bool connectionProblem:desk.channels.some(c=>c.state==="failed"||c.state==="reconnecting")
     onConnectionProblemChanged:if(connectionProblem)expanded=true
-    spacing:ui.px(15)
+    spacing:ui.px(win.compactHeight?10:15)
 
     function sent(n) {
         if(n<1000000)return qsTr("%1 KB").arg(Math.ceil(n/1000).toLocaleString(Qt.locale(),"f",0))
@@ -26,7 +26,7 @@ ColumnLayout {
         ColumnLayout {
             id:body
             anchors.fill:parent;anchors.margins:panel.inset
-            spacing:ui.px(11)
+            spacing:ui.px(win.compactHeight?8:11)
         }
     }
     component Heading:Txt {

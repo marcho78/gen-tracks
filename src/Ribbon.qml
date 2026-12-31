@@ -2,6 +2,15 @@ import QtQuick
 
 Canvas {
     id: graphic
+    // This background only changes with the theme. Draw the curves once
+    // and let the scene graph resize them with the prompt field.
+    width: 880
+    height: 164
+    renderStrategy: Canvas.Threaded
+    transform: Scale {
+        xScale: graphic.parent.width/graphic.width
+        yScale: graphic.parent.height/graphic.height
+    }
     property bool light: ui.light
     onLightChanged: requestPaint()
     onPaint: {

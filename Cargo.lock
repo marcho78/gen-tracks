@@ -219,16 +219,23 @@ dependencies = [
  "base64",
  "clap",
  "curl",
+ "gen-tracks-spectrum",
  "libc",
  "pkg-config",
  "ring",
  "rusqlite",
- "rustfft",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "gen-tracks-spectrum"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

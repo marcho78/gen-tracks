@@ -118,18 +118,40 @@ impl Task {
     }
 }
 
-pub fn gpu_lock(lib: &Library) -> Result<Option<File>> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lib.dir.join("render.lock"))?;
-    Ok(match file.try_lock() {
-        Ok(()) => Some(file),
-        Err(std::fs::TryLockError::WouldBlock) => None,
-        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-    })
+/// Exclusive ownership of a library's renderer, including prepared workers.
+pub(crate) struct RenderLock(File);
+
+impl RenderLock {
+    pub(crate) fn try_acquire(dir: &std::path::Path) -> Result<Option<Self>> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("render.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn notify_observers(&self) {
+        let _ = self.0.set_modified(std::time::SystemTime::now());
+    }
+}
+
+impl Drop for RenderLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a copy of the descriptor until exec.
+        // Release ownership and wake watchers even if final close is delayed.
+        let _ = self.0.unlock();
+        self.notify_observers();
+    }
+}
+
+pub(crate) fn gpu_lock(lib: &Library) -> Result<Option<RenderLock>> {
+    RenderLock::try_acquire(&lib.dir)
 }
 
 pub fn run(
@@ -199,7 +221,11 @@ impl Helper {
             .tempdir_in(data)?;
         let script = root.path().join("process.py");
         std::fs::write(&script, code)?;
-        let mut cmd = Command::new(python);
+        let mut cmd = if model.is_some() {
+            Worker::model_command(python)
+        } else {
+            Command::new(python)
+        };
         cmd.current_dir(project)
             .args(["-I", "-B", "-u"])
             .arg(script)
@@ -236,6 +262,7 @@ impl Helper {
         writeln!(input, "{}", json!({"prepare":true}))?;
         input.flush()?;
         loop {
+            self.worker.check_memory()?;
             match self.rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(v) if v["ready"] == true => return Ok(()),
                 Ok(v) if v["error"].is_string() => bail!("{}", v["error"]),
@@ -272,6 +299,7 @@ impl Helper {
         let mut high_water = 0.;
         let mut done = None;
         loop {
+            worker.check_memory()?;
             ensure!(
                 last_activity.elapsed() < Duration::from_secs(14400),
                 "Local processing timed out."
@@ -316,6 +344,24 @@ impl Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_lock_releases_even_with_an_inherited_descriptor() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let acquire = || RenderLock::try_acquire(tmp.path());
+        let owner = acquire()?.context("first renderer")?;
+        // A duplicate shares the same open file description as a forked copy.
+        let inherited = owner.0.try_clone()?;
+        assert!(acquire()?.is_none());
+        drop(owner);
+        let next = acquire()?.context("next renderer")?;
+        drop(inherited);
+        assert!(acquire()?.is_none());
+        drop(next);
+        assert!(acquire()?.is_some());
+        Ok(())
+    }
+
     #[test]
     fn cancel_a_stalled_install_before_it_can_publish() -> Result<()> {
         let tmp = tempfile::tempdir()?;

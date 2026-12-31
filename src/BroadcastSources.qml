@@ -39,13 +39,43 @@ ColumnLayout {
     Rectangle {
         id:preview
         objectName:"broadcastPreview"
+        // Only the monitor is resized. Keep the source picker and the active
+        // sharing or video controls above the player, even in two columns.
+        readonly property real controlsHeight:panel.desk.desktop?sharingControls.implicitHeight:
+            videoControls.visible?videoControls.implicitHeight:0
+        readonly property real availableHeight:Math.max(1,panel.desk.height-tools.implicitHeight-panel.spacing-ui.px(8)
+            -(controlsHeight>0?controlsHeight+panel.spacing:0))
+        readonly property real fitWidth:Math.min(panel.width,availableHeight*16/9)
+        // A shared desktop, region or MP4 must show the full program frame.
+        readonly property bool zoomable:panel.feed.ready&&(panel.party||panel.radio||panel.feed.mode==="cover")
+        property int zoom:100
+        onZoomableChanged:if(!zoomable)zoom=100
         Layout.fillWidth:true
         Layout.alignment:Qt.AlignHCenter
-        Layout.maximumWidth:panel.desk.stacked&&win.compactHeight?
-            Math.max(ui.px(300),Math.round(panel.desk.height*.6*16/9)):Infinity
+        Layout.maximumWidth:Math.floor(fitWidth*Math.min(1,zoom/100))
         Layout.preferredHeight:Math.round(width*9/16)
         color:"#090a11"
-        Item { anchors.fill:parent;Component.onCompleted:panel.feed.display(this,false) }
+        clip:zoom>100
+        Item {
+            id:picture
+            objectName:"broadcastPicture"
+            visible:panel.feed.ready
+            width:Math.round(preview.width*Math.max(1,preview.zoom/100))
+            height:Math.round(preview.height*Math.max(1,preview.zoom/100))
+            onWidthChanged:x=Math.round((preview.width-width)/2)
+            onHeightChanged:y=Math.round((preview.height-height)/2)
+            Component.onCompleted:panel.feed.display(this,false)
+        }
+        DragHandler {
+            target:picture
+            enabled:preview.zoom>100
+            xAxis.minimum:preview.width-picture.width
+            xAxis.maximum:0
+            yAxis.minimum:preview.height-picture.height
+            yAxis.maximum:0
+            cursorShape:Qt.ClosedHandCursor
+        }
+        HoverHandler {enabled:preview.zoom>100;cursorShape:Qt.OpenHandCursor}
         ColumnLayout {
             anchors.centerIn:parent
             width:parent.width*.86
@@ -84,40 +114,106 @@ ColumnLayout {
         Rectangle {anchors.fill:parent;color:"transparent";border.color:ui.alpha("#ffffff",.14)}
     }
 
-    Rectangle {
+    GridLayout {
+        id:tools
         Layout.fillWidth:true
-        implicitHeight:ui.px(47)
-        radius:ui.radius;color:ui.raised
-        border.color:ui.line
-        RowLayout {
-            anchors.fill:parent;anchors.margins:ui.px(4)
-            spacing:2
-            Repeater {
-                model:panel.desk.sources
-                delegate:Btn {
-                    required property var modelData
-                    readonly property bool capture:modelData.key==="screen"||modelData.key==="area"
-                    objectName:"broadcastSource"+modelData.key
-                    Layout.fillWidth:true
-                    Layout.preferredWidth:modelData.key==="party"?1.35:1
-                    Layout.fillHeight:true
-                    enabled:!panel.air.active||(!capture&&!panel.desk.desktop&&panel.air.video)
-                    active:panel.feed.mode===modelData.key
-                    pad:ui.px(5);textSize:ui.px(13)
-                    symbol:panel.width>=ui.px(585)||panel.width<ui.px(466)?modelData.icon:""
-                    text:panel.width<ui.px(466)?"":modelData.label
-                    hint:modelData.label
-                    onClicked:{
-                        if(panel.air.active&&modelData.key==="video"&&!panel.desk.movie.loaded)
-                            backend.pickStationVideo()
-                        else panel.feed.choose(modelData.key)
+        columns:panel.width>=ui.px(500)+zoomTools.implicitWidth?2:1
+        rowSpacing:ui.px(6);columnSpacing:ui.px(12)
+        Rectangle {
+            Layout.fillWidth:true
+            id:modes
+            implicitHeight:ui.px(47)
+            radius:ui.radius;color:ui.raised
+            border.color:ui.line
+            RowLayout {
+                anchors.fill:parent;anchors.margins:ui.px(4)
+                spacing:2
+                Repeater {
+                    model:panel.desk.sources
+                    delegate:Btn {
+                        required property var modelData
+                        readonly property bool capture:modelData.key==="screen"||modelData.key==="area"
+                        objectName:"broadcastSource"+modelData.key
+                        Layout.fillWidth:true
+                        Layout.preferredWidth:modelData.key==="party"?1.35:1
+                        Layout.fillHeight:true
+                        enabled:!panel.air.active||(!capture&&!panel.desk.desktop&&panel.air.video)
+                        active:panel.feed.mode===modelData.key
+                        pad:ui.px(5);textSize:ui.px(13)
+                        symbol:modes.width>=ui.px(585)||modes.width<ui.px(466)?modelData.icon:""
+                        text:modes.width<ui.px(466)?"":modelData.label
+                        hint:modelData.label
+                        onClicked:{
+                            if(panel.air.active&&modelData.key==="video"&&!panel.desk.movie.loaded)
+                                backend.pickStationVideo()
+                            else panel.feed.choose(modelData.key)
+                        }
                     }
                 }
             }
         }
+        RowLayout {
+            id:zoomTools
+            visible:preview.zoomable
+            Layout.alignment:Qt.AlignHCenter
+            spacing:ui.px(2)
+            Btn {
+                objectName:"broadcastZoomOut";symbol:"minus";hint:qsTr("Zoom out")
+                enabled:preview.zoom>50
+                onClicked:preview.zoom-=25
+            }
+            Txt {
+                Layout.preferredWidth:ui.px(44)
+                horizontalAlignment:Text.AlignHCenter
+                text:preview.zoom+"%";font.pixelSize:ui.px(13)
+            }
+            Btn {
+                objectName:"broadcastZoomIn";symbol:"plus";hint:qsTr("Zoom in")
+                enabled:preview.zoom<200
+                onClicked:preview.zoom+=25
+            }
+            Btn {
+                objectName:"broadcastFit";text:qsTr("Fit")
+                hint:qsTr("Fit preview to window");Accessible.name:hint
+                kind:"outline";active:preview.zoom===100
+                onClicked:preview.zoom=100
+            }
+        }
     }
 
+    // Keep Stop sharing above the soundboard even when all pads are open.
+    ColumnLayout {
+        visible:panel.desk.desktop
+        Layout.fillWidth:true;spacing:ui.px(9)
+        RowLayout {
+            id:sharingControls
+            objectName:"broadcastSharingControls"
+            Layout.fillWidth:true
+            Txt {
+                Layout.fillWidth:true
+                text:panel.area?qsTr("Selected area"):qsTr("Screen sharing")
+                font.weight:Font.Bold;font.pixelSize:ui.px(17)
+            }
+            Btn {
+                visible:panel.area&&panel.feed.ready&&!panel.air.active
+                symbol:"area";kind:"outline";text:qsTr("Redraw")
+                onClicked:region.select()
+            }
+            Btn {
+                objectName:"broadcastRelease"
+                visible:panel.feed.sharing
+                symbol:"square";text:qsTr("Stop sharing");kind:"danger"
+                onClicked:panel.feed.release()
+            }
+        }
+        Txt {
+            Layout.fillWidth:true;wrapMode:Text.Wrap
+            text:qsTr("Choose desktop sound in Inputs. Move this window outside the shared area to avoid a repeating image.")
+            color:ui.soft
+        }
+    }
     BroadcastVideo {
+        id:videoControls
         desk:panel.desk
         visible:panel.film&&panel.desk.movie.loaded
     }
@@ -253,34 +349,6 @@ ColumnLayout {
             font.pixelSize:ui.sm;color:ui.muted
             text:panel.feed.mode==="cover"?qsTr("Drop an image here or use the current track’s artwork."):
                 qsTr("Add a station image to the overlay. Track artwork stays unchanged.")
-        }
-    }
-    ColumnLayout {
-        visible:panel.desk.desktop
-        Layout.fillWidth:true;spacing:ui.px(9)
-        RowLayout {
-            Layout.fillWidth:true
-            Txt {
-                Layout.fillWidth:true
-                text:panel.area?qsTr("Selected area"):qsTr("Screen sharing")
-                font.weight:Font.Bold;font.pixelSize:ui.px(17)
-            }
-            Btn {
-                visible:panel.area&&panel.feed.ready&&!panel.air.active
-                symbol:"area";kind:"outline";text:qsTr("Redraw")
-                onClicked:region.select()
-            }
-            Btn {
-                objectName:"broadcastRelease"
-                visible:panel.feed.sharing
-                symbol:"square";text:qsTr("Stop sharing");kind:"danger"
-                onClicked:panel.feed.release()
-            }
-        }
-        Txt {
-            Layout.fillWidth:true;wrapMode:Text.Wrap
-            text:qsTr("Choose desktop sound in Inputs. Move this window outside the shared area to avoid a repeating image.")
-            color:ui.soft
         }
     }
 }

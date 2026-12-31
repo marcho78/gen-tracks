@@ -10,13 +10,11 @@ use rusqlite::TransactionBehavior::Immediate;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    fs::File,
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -76,7 +74,9 @@ pub fn control(
         epoch.fetch_add(1, Ordering::SeqCst);
         return Ok(Request::Release);
     }
-    lib.config()?.check(model)?;
+    // The prepared worker can still own the target's memory. Only check
+    // its installation here. Prepared::new rechecks hardware after release.
+    lib.config()?.check_setup(model)?;
     ensure!(
         !lib.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM jobs WHERE state IN ('running','canceling'))",
@@ -93,7 +93,7 @@ pub fn control(
 
 struct Prepared {
     session: Session,
-    lock: File,
+    lock: local::RenderLock,
     since: Instant,
     epoch: u64,
 }
@@ -195,7 +195,9 @@ fn serve_until(
                 if version != epoch.load(Ordering::SeqCst) {
                     continue;
                 }
-                ready = None;
+                if ready.take().is_some() {
+                    crate::models::gguf::rescan();
+                }
                 notify(json!({"event":"modelState","model":model,"state":"starting"}));
                 let begin = Instant::now();
                 let prepared = Prepared::new(dir, &model, version, &mut |_, _| {
@@ -219,33 +221,20 @@ fn serve_until(
                     Err(error) => {
                         idle(version);
                         notify(
-                            json!({"event":"modelFailure","model":model,"message":format!("{error:#}")}),
+                            json!({"event":"modelFailure","model":model,"message":format!("{error:#}"),"blocked":error.is::<crate::process::DeviceBlocked>()}),
                         );
                     }
                 }
             }
             Request::Queue => {
-                let mut following = false;
-                let mut prepared = ready.take().map(|p| {
+                let prepared = ready.take().map(|p| {
                     idle(p.epoch);
                     (p.session, p.lock)
                 });
-                loop {
-                    match drain_ready(dir, notify, prepared.take()) {
-                        Ok(true) => {
-                            notify(json!({"event":if following{"following"}else{"queue"}}));
-                            break;
-                        }
-                        Ok(false) => {
-                            following = true;
-                            notify(json!({"event":"following"}));
-                            thread::sleep(Duration::from_secs(1));
-                        }
-                        Err(error) => {
-                            notify(json!({"event":"error","message":format!("{error:#}")}));
-                            break;
-                        }
-                    }
+                match drain_ready(dir, notify, prepared) {
+                    Ok(true) => notify(json!({"event":"queue"})),
+                    Ok(false) => notify(json!({"event":"renderBusy"})),
+                    Err(error) => notify(json!({"event":"error","message":format!("{error:#}")})),
                 }
             }
         }
@@ -258,19 +247,13 @@ mod tests {
 
     use crate::{config::Config, models::gguf::TEST_CUDA_READING};
     use serde_json::Value;
-    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::mpsc};
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::mpsc, thread};
 
     fn assert_released(lib: &Library) -> Result<()> {
-        // A concurrently forked test process can briefly inherit a locked
-        // descriptor until exec closes it. Check that it actually clears.
-        let start = Instant::now();
-        while local::gpu_lock(lib)?.is_none() {
-            ensure!(
-                start.elapsed() < Duration::from_secs(2),
-                "The worker kept the render lock."
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        ensure!(
+            local::gpu_lock(lib)?.is_some(),
+            "The worker kept the render lock."
+        );
         Ok(())
     }
 

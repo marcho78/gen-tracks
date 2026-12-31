@@ -228,6 +228,23 @@ ApplicationWindow {
     readonly property bool typing: !!activeFocusItem && (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit)
     readonly property bool freeKeys: !modalOpen && !typing
 
+    // A tab stop can be inside a scrolled page or dialog. Reveal it after
+    // focus has settled, without pulling the view back on mouse clicks.
+    onActiveFocusItemChanged:Qt.callLater(revealFocus)
+    function revealFocus(){
+        const field=win.activeFocusItem
+        if(!field||!(field.focusReason===Qt.TabFocusReason||field.focusReason===Qt.BacktabFocusReason))return
+        for(let view=field.parent;view;view=view.parent){
+            if(!(view instanceof Flickable)||!view.clip||view.contentHeight<=view.height)continue
+            const y=field.mapToItem(view,0,0).y
+            const shift=y<0?y:Math.max(0,y+Math.min(field.height,view.height)-view.height)
+            if(shift){
+                view.cancelFlick()
+                view.contentY=Math.max(view.originY,Math.min(view.contentY+shift,view.originY+view.contentHeight-view.height))
+            }
+        }
+    }
+
     // A short, optional preview of the running Flash take. It has no
     // library identity and must never be entered in listening history.
     property var liveClip:null
@@ -345,6 +362,22 @@ ApplicationWindow {
         toast.fn=handler
         toast.requested=true
         if(toast.visible)toastTimer.restart()
+    }
+    // One review per request, even for a batch. A prepared worker already
+    // holds its memory, so its own allocations must not block reuse.
+    function checkDevices(ids,proceed) {
+        const catalog=localCatalog.concat(artModels)
+        const entries=[...new Set(ids)].map(id=>catalog.find(m=>m.id===id))
+            .filter(m=>m&&m.id!==win.warm.model&&m.id!==win.running?.recipe.model)
+        // A prepared music worker releases its allocations before a switch.
+        // The render thread checks again before loading the next model.
+        const blocked=entries.find(m=>m.deviceError&&!(win.warm.model&&m.busy&&!m.artwork))
+        if(blocked){settingsDialog.showDevice(blocked.id);return}
+        const fallback=entries.filter(m=>m.device?.fallback)
+        if(!fallback.length){proceed();return}
+        hardwareReview.entries=fallback
+        hardwareReview.proceed=proceed
+        hardwareReview.open()
     }
     property var errors:[]
     function error(message,model="",id=0) {
@@ -603,14 +636,25 @@ ApplicationWindow {
             case "jobFailed":{
                 const id=e.job
                 const model=e.model
-                if(!win.modalOpen)win.notice(e.memory?qsTr("%1 ran out of GPU memory").arg(ui.model(model)):qsTr("Render failed"),qsTr("Details"),()=>{
+                const reason=e.systemMemory?qsTr("Not enough system memory"):
+                    e.memory?qsTr("%1 ran out of GPU memory").arg(ui.model(model)):qsTr("Render failed")
+                if(!win.modalOpen)win.notice(reason,qsTr("Details"),()=>{
                     const job=win.jobs.find(t=>t.id===id)
                     if(job)errorPopup.show(job.error,model,id)
                     else win.go("queue")
                 })
                 break
             }
-            case "modelFailure":win.error(e.message,e.model);break
+            case "deviceBlocked":{
+                const review=()=>settingsDialog.showDevice(e.model,e.message)
+                if(!win.modalOpen&&win.active)review()
+                else win.notice(qsTr("Queue paused. Check the device for %1.").arg(ui.model(e.model)),qsTr("Review"),review)
+                break
+            }
+            case "modelFailure":
+                if(e.blocked)settingsDialog.showDevice(e.model,e.message)
+                else win.error(e.message,e.model)
+                break
             case "checkingUpdates":win.checkingUpdates=true;break
             case "updateDownload":
                 if(win.updates.phase!=="available"||win.updates.latest!==e.latest)
@@ -728,7 +772,13 @@ ApplicationWindow {
                 if(usageDialog.opened)usageDialog.refresh()
                 win.notice(qsTr("Selected items cleared"))
                 break
-            case "autoPaused":win.notice(e.memory?qsTr("Queue paused to free GPU memory."):qsTr("Queue paused after two errors."),qsTr("Review"),()=>win.go("queue"));break
+            case "autoPaused":{
+                const reason=e.reopened?qsTr("Saved queue paused. Review it before resuming."):
+                    e.systemMemory?qsTr("Queue paused. Free system memory before resuming."):
+                    e.memory?qsTr("Queue paused to free GPU memory."):qsTr("Queue paused after two errors.")
+                win.notice(reason,qsTr("Review"),()=>win.go("queue"))
+                break
+            }
             case "setPlan":djDialog.receive(e);break
             case "playlistMixPlan":playlistMix.receive(e);break
             case "playlistMixQueued":
@@ -745,7 +795,7 @@ ApplicationWindow {
             case "enqueued":
                 compose.submitting=false
                 if(e.planned){
-                    batchPlanner.close()
+                    batchPlanner.item?.close()
                     compose.batchPlan=null
                     win.chooseDestination(e.playlist)
                 }
@@ -823,6 +873,7 @@ ApplicationWindow {
                 Navigation { Layout.preferredWidth:win.narrowWindow?ui.px(56):win.rail?Math.min(72,ui.px(72)):ui.px(win.wide?240:214);Layout.fillHeight:true }
                 ColumnLayout {
                     id:pageBody
+                    readonly property bool compactActions:win.rail||width<ui.px(win.manualPage?900:650)
                     Layout.fillWidth:true;Layout.fillHeight:true
                     Layout.leftMargin:win.gutter;Layout.rightMargin:win.gutter
                     spacing:0
@@ -899,21 +950,21 @@ ApplicationWindow {
                         Btn {
                             objectName:"newDjSet"
                             visible:win.page==="studio"||win.manualPage
-                            symbol:"disc-3";text:(win.rail&&win.manualPage)||pageBody.width<ui.px(460)?"":qsTr("DJ set");kind:"outline";implicitHeight:ui.px(win.compactHeight?34:38)
+                            symbol:"disc-3";text:(pageBody.compactActions&&win.manualPage)||pageBody.width<ui.px(460)?"":qsTr("DJ set");kind:"outline";implicitHeight:ui.px(win.compactHeight?34:38)
                             ink:ui.active;hint:qsTr("Create DJ set")+"  ·  Ctrl+Alt+D"
                             onClicked:win.createSet()
                         }
                         Btn {
                             objectName:"import"
                             visible:!win.workspacePage
-                            symbol:"import";text:win.rail?"":qsTr("Import");kind:"outline";implicitHeight:ui.px(win.compactHeight?34:38)
+                            symbol:"import";text:pageBody.compactActions?"":qsTr("Import");kind:"outline";implicitHeight:ui.px(win.compactHeight?34:38)
                             hint:qsTr("Import audio files")
                             onClicked:backend.importFiles()
                         }
                         Btn {
                             objectName:"newTrack"
                             visible:win.page!=="studio"&&win.page!=="media"&&!win.workspacePage
-                            text:win.rail?"":win.composingHere?qsTr("Hide Studio"):qsTr("Create")
+                            text:pageBody.compactActions?"":win.composingHere?qsTr("Hide Studio"):qsTr("Create")
                             symbol:win.composingHere?"minus":"plus"
                             kind:win.composingHere?"outline":"primary";implicitHeight:ui.px(38)
                             hint:win.composingHere?qsTr("Hide Studio"):win.manualPage?qsTr("Create in %1").arg(win.playlist.name):qsTr("Go to Studio")
@@ -922,7 +973,7 @@ ApplicationWindow {
                         Btn {
                             objectName:"mediaImportFolder"
                             visible:win.page==="media"
-                            text:win.rail?"":qsTr("Import folder")
+                            text:pageBody.compactActions?"":qsTr("Import folder")
                             hint:qsTr("Import folder")+"   Ctrl+Shift+O";symbol:"folder-input";kind:"outline"
                             implicitHeight:ui.px(38)
                             onClicked:backend.pickFolder("import","")
@@ -1056,12 +1107,22 @@ ApplicationWindow {
             }
         }
     }
+    // Create these dialogs on first use and keep them for subsequent opens
+    // and in-flight replies.
+    component OnDemandDialog: Loader {
+        active:false
+        function instance() {
+            active=true
+            return item
+        }
+        function show(...args) { instance().show(...args) }
+    }
     Options{id:options}
     NameDialog{id:nameDialog}
     TrackEditor{id:editor}
     MediaEditor{id:mediaEditor}
     TrackTitles{id:trackTitles}
-    ReviewDialog{id:reviewDialog}
+    OnDemandDialog { id:reviewDialog; sourceComponent:ReviewDialog {} }
     AudioEditDialog{id:audioEditor}
     ChangeDialog{id:changeDialog}
     StemsDialog{id:stemsDialog}
@@ -1072,21 +1133,25 @@ ApplicationWindow {
     }
     MiniPlayer{id:miniPlayer}
     EqualizerDialog{id:equalizerDialog}
-    AutoDjDialog{id:autoDjDialog}
+    OnDemandDialog {
+        id:autoDjDialog
+        sourceComponent:AutoDjDialog {}
+        function showProgram() { instance().showProgram() }
+    }
     BroadcastQueuePicker{id:showPicker}
     PromptWriter{id:promptWriter}
     AssistDialog{id:assistDialog}
     RouterPicker{id:routerPicker}
-    AnalysisDialog{id:analysisDialog}
+    OnDemandDialog { id:analysisDialog; sourceComponent:AnalysisDialog {} }
     CommandPalette{id:quickPalette}
-    ModelBatchDialog{id:modelBatchDialog}
-    BatchPlanner{id:batchPlanner}
+    OnDemandDialog { id:modelBatchDialog; sourceComponent:ModelBatchDialog {} }
+    OnDemandDialog { id:batchPlanner; sourceComponent:BatchPlanner {} }
     DjSetDialog{id:djDialog}
     PlaylistMixDialog{id:playlistMix}
-    DjWriter{id:djWriter}
-    DjPartDialog{id:djPartDialog}
-    CueDialog{id:cueDialog}
-    VersionsDialog{id:versionsDialog}
+    OnDemandDialog { id:djWriter; sourceComponent:DjWriter {} }
+    OnDemandDialog { id:djPartDialog; sourceComponent:DjPartDialog {} }
+    OnDemandDialog { id:cueDialog; sourceComponent:CueDialog {} }
+    OnDemandDialog { id:versionsDialog; sourceComponent:VersionsDialog {} }
     CompareDialog{id:compareDialog}
     AlbumDialog{id:albumDialog}
     ArtworkDialog{id:coverDialog}
@@ -1097,20 +1162,20 @@ ApplicationWindow {
     VoiceStudio{id:voiceStudio}
     PlaylistVoices{id:playlistVoices}
     ExportSetDialog{id:exportSet}
-    ExportDialog{id:exportDialog}
+    OnDemandDialog { id:exportDialog; sourceComponent:ExportDialog {} }
     LyricsDialog{id:lyricsDialog}
     TimingDialog{id:timingDialog}
-    DetailsDialog{id:detailsDialog}
+    OnDemandDialog { id:detailsDialog; sourceComponent:DetailsDialog {} }
     ReferenceDialog{id:referenceDialog}
     TuningDialog{id:tuningDialog}
     WelcomeTour{id:welcome}
     SettingsDialog{id:settingsDialog}
     ModelInstallDialog{id:modelInstallDialog}
-    CloudConfirm{id:cloudConfirm}
+    OnDemandDialog { id:cloudConfirm; sourceComponent:CloudConfirm {} }
     CloudUsage{id:usageDialog}
-    CleanupDialog{id:cleanupDialog}
+    OnDemandDialog { id:cleanupDialog; sourceComponent:CleanupDialog {} }
     ModelControls{id:modelControls}
-    AppearanceDialog{id:appearanceDialog}
+    OnDemandDialog { id:appearanceDialog; sourceComponent:AppearanceDialog {} }
     Shortcuts{id:help}
     Modal {
         id:infoDialog;objectName:"trackInfo";heading:qsTr("Track info")
@@ -1123,6 +1188,44 @@ ApplicationWindow {
         property string message:""
         Txt {Layout.fillWidth:true;wrapMode:Text.Wrap;color:ui.soft;text:confirm.message}
         onAccepted:{close(); if(run)run()}
+    }
+    Modal {
+        id:hardwareReview;objectName:"hardwareReview"
+        property var entries:[]
+        property var proceed:null
+        heading:qsTr("Use a different device?")
+        confirmText:qsTr("Continue")
+        extraText:qsTr("Choose device")
+        extraIcon:"sliders-horizontal"
+        targetWidth:ui.px(530)
+        Repeater {
+            model:hardwareReview.entries
+            delegate:ColumnLayout {
+                id:reviewEntry
+                required property var modelData
+                Layout.fillWidth:true
+                Txt {
+                    Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone
+                    font.weight:Font.DemiBold;color:ui.active
+                    text:qsTr("%1 on %2").arg(reviewEntry.modelData.name).arg(ui.deviceName(reviewEntry.modelData.device))
+                }
+                Txt {
+                    Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone;color:ui.soft
+                    text:reviewEntry.modelData.device.fallback
+                }
+            }
+        }
+        onExtra:{
+            const id=entries[0].id
+            close()
+            settingsDialog.showDevice(id)
+        }
+        onAccepted:{
+            const run=proceed
+            close()
+            if(run)run()
+        }
+        onClosed:{proceed=null;entries=[]}
     }
     Modal {
         id:genreReview;objectName:"genreReview"

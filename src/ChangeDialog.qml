@@ -99,7 +99,7 @@ Modal {
     confirmIcon:!compatible.length?"layers":"sparkles"
     protect:pending
     canAccept:!!track&&!pending&&(!compatible.length||!warning&&!!modelId&&!!settings&&!!instructions.text.trim()&&(!vocal||!!words.text.trim()))
-    onAccepted:if(!compatible.length)settingsDialog.show(1);else genreReview.check(instructions.text,track.meta.genre,choice=>send(choice))
+    onAccepted:if(!compatible.length)settingsDialog.show(1);else genreReview.check(instructions.text,track.meta.genre,choice=>win.checkDevices([modelId],()=>send(choice)))
     onAboutToHide:if(sound)sound.stop()
     onOpened:if(!instructions.text)instructions.editor.forceActiveFocus()
     onClosed:trackId=0

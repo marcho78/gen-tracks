@@ -3,6 +3,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: creator
+    readonly property Design ui: Design { followZoom: creator.visible }
     objectName: "studio"
     property string modelId: "flash"
     property string genre: ""
@@ -154,10 +155,17 @@ Rectangle {
             if(cloud){seed="";accounts.check(modelInfo.provider)}
         }
     }
+    function requireModel() {
+        if(usable)return true
+        if(modelInfo?.deviceError)settingsDialog.showDevice(modelId)
+        else settingsDialog.show(1)
+        return false
+    }
     function generate(compare=false) {
         if(submitting)return
         countEditor.commit()
-        if(!usable&&(!planned||compare)){settingsDialog.show(1);return}
+        // Planning needs a writer. Only rendering needs the music model.
+        if((!planned||compare)&&!requireModel())return
         if(planned&&!compare&&!prompt.trim()&&genre.trim())prompt=genre
         if(!prompt.trim()) { focusPrompt(); win.notice(qsTr("Describe your music to start.")); return }
         if(compare&&cloud){win.notice(qsTr("Select a local model to compare matched takes."));return}
@@ -191,7 +199,7 @@ Rectangle {
                 action.allow_reference_upload=!!action.recipe.reference
                 send()
             })
-        } else send()
+        } else win.checkDevices([modelId,...additional],send)
     }
     function showGenre(anchor) {
         let rows=[{key:"",label:qsTr("Any genre"),selected:!genre},{key:"custom",label:qsTr("Custom genre"),icon:"plus"},{line:true}]
@@ -208,7 +216,7 @@ Rectangle {
     }
     function showModel(anchor) {
         const rows=win.models.map(m=>({key:m.id,label:m.name,icon:ui.modelIcon(m.id),color:ui.modelColor(m.id),selected:m.id===modelId,
-                                      summary:m.device?.backend||"",
+                                      summary:m.deviceError?undefined:m.device?.backend||"",
                                       disabled:!!reference&&!ui.supportsReference(m)||!instrumental&&ui.stableAudio(m.id),
                                       sub:reference&&!ui.supportsReference(m)?qsTr("Remove the reference to use this model"):
                                           !instrumental&&ui.stableAudio(m.id)?qsTr("Switch to Instrumental to use this model"):ui.modelDescription(m)}))
@@ -247,7 +255,7 @@ Rectangle {
         anchors { left:parent.left; right:parent.right; top:parent.top; margins:1 }
         height: parent.height-creator.toolsHeight-1
         clip: true
-        Ribbon {
+        Item {
             id: ribbon
             transform:Scale {origin.x:ribbon.width/2; xScale:win.rtl?-1:1}
             anchors.right: parent.right
@@ -258,6 +266,7 @@ Rectangle {
             height: parent.height
             opacity: promptBox.editor.activeFocus || crowded ? 0.14 : creator.compact ? 0.64 : 1
             Behavior on opacity { NumberAnimation {duration:ui.ms(220)} }
+            Ribbon {}
         }
         ColumnLayout {
             anchors.fill:parent

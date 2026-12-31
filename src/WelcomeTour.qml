@@ -205,6 +205,7 @@ Popup {
             }
             ColumnLayout {
                 id:chapterList
+                readonly property bool narrow:width<ui.px(155)
                 anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom
                 anchors.margins:ui.px(tour.small?10:16)
                 spacing:ui.px(3)
@@ -218,7 +219,7 @@ Popup {
                         objectName:"tourStep"+(index+1)
                         Layout.fillWidth:true
                         implicitHeight:Math.min(ui.px(39),Math.floor(tour.height*0.5/tour.chapters.length))
-                        leftPadding:ui.px(13);rightPadding:leftPadding
+                        leftPadding:ui.px(chapterList.narrow?6:13);rightPadding:leftPadding
                         hoverEnabled:true
                         Accessible.name:modelData[0]
                         Accessible.role:Accessible.PageTab
@@ -231,7 +232,7 @@ Popup {
                         }
                         contentItem:RowLayout {
                             spacing:ui.px(12)
-                            Glyph {name:chapter.modelData[1];edge:ui.px(17);tint:chapter.current?"#86ebd5":"#bdbdd4"}
+                            Glyph {visible:!chapterList.narrow;name:chapter.modelData[1];edge:ui.px(17);tint:chapter.current?"#86ebd5":"#bdbdd4"}
                             Txt {
                                 Layout.fillWidth:true;text:chapter.modelData[0]
                                 color:chapter.current?"white":"#cecde1"

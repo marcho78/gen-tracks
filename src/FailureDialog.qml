@@ -13,6 +13,7 @@ Modal {
     readonly property var problem:ui.failure(message,modelId)
     readonly property var job:win.jobs.find(j=>j.id===jobId)
     readonly property bool local:win.localCatalog.some(m=>m.id===modelId)
+    readonly property bool deviceIssue:problem.code==="DEVICE_BLOCKED"||problem.code==="SYSTEM_MEMORY"
     readonly property bool retry:local&&job?.state==="failed"&&!job.extra&&job.stage!=="needsTracks"
     property var gpu:null
     function show(text,model="",id=0){
@@ -27,11 +28,12 @@ Modal {
     heading:problem.heading
     confirmText:retry?qsTr("Retry track"):qsTr("Close")
     cancelText:retry?qsTr("Close"):""
-    extraText:local||problem.code==="GPU_MEMORY"?qsTr("Model controls"):""
-    extraIcon:"activity"
-    onExtra:modelControls.show(modelId)
+    extraText:deviceIssue?qsTr("Choose device"):local||problem.code==="GPU_MEMORY"?qsTr("Model controls"):""
+    extraIcon:deviceIssue?"sliders-horizontal":"activity"
+    onExtra:if(deviceIssue)settingsDialog.showDevice(modelId,message);else modelControls.show(modelId)
     onAccepted:{
-        if(retry)backend.request({op:"retry",id:jobId})
+        const id=jobId
+        if(retry)win.checkDevices([modelId],()=>backend.request({op:"retry",id:id}))
         close()
     }
     Connections {

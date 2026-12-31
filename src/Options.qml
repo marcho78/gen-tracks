@@ -181,11 +181,12 @@ Popup {
             width: list.width
             height: menu.heightFor(modelData)
             padding: 0
+            enabled: !modelData.disabled && !modelData.line
             hoverEnabled: true
             opacity: modelData.disabled ? 0.4 : 1
             Accessible.name: modelData.label || ""
             Accessible.description: modelData.sub || ""
-            ToolTip.visible: hovered && !!modelData.sub && !menu.showSubtitle(modelData)
+            ToolTip.visible: hovered && !!modelData.sub && (!menu.showSubtitle(modelData)||subtitle.truncated)
             ToolTip.text: modelData.sub || ""
             ToolTip.delay: 650
             onClicked: menu.pick(index)
@@ -215,6 +216,7 @@ Popup {
                         font.weight: row.modelData.selected || row.modelData.back ? Font.DemiBold : Font.Medium
                     }
                     Txt {
+                        id:subtitle
                         Layout.fillWidth: true
                         text: row.modelData.sub||""
                         visible: menu.showSubtitle(row.modelData)

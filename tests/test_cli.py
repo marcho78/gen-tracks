@@ -734,6 +734,7 @@ class DesktopCommands(unittest.TestCase):
         self.assertEqual(set(query("--kind", "stems", "-q", "Hybrid Demucs")), stems)
         self.assertEqual(set(query("--device", "cpu")), native | voices | stems)
         self.assertEqual(set(query("--device", "AMD")), vulkan)
+        self.assertEqual(set(query("--device", "intel")), vulkan)
         self.assertEqual(set(query("--device", "vulkan")), vulkan)
         self.assertEqual(set(query("--hardware", "cpu,amd")), native | voices | stems)
         self.assertEqual(set(query("--device", "nvidia")), (set(all_models) - native - {"kokoro"}) | vulkan)

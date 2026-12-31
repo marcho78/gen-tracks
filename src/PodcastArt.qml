@@ -4,6 +4,7 @@ import QtQuick
 // Draw once at the current display scale. No timers or idle animation.
 Canvas {
     id:art
+    renderStrategy:Canvas.Threaded
     property color tint:ui.accent
     property bool bright:ui.light
     property int hosts:1

@@ -57,7 +57,7 @@ fn check(config: &Config, large: bool) -> Result<(&'static str, std::path::PathB
     Ok((model, root))
 }
 
-fn lock(lib: &Library) -> Result<std::fs::File> {
+fn lock(lib: &Library) -> Result<local::RenderLock> {
     local::gpu_lock(lib)?.context("A local render is running. Try again after the current batch.")
 }
 

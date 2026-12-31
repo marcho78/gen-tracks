@@ -105,6 +105,12 @@ pub fn next(lib: &mut Library, notify: &crate::engine::Notify<'_>) -> Result<boo
     let Some((track, model)) = entry else {
         return Ok(false);
     };
+    if crate::process::memory::check_start(&model).is_err() {
+        lib.set("paused", &true)?;
+        notify(json!({"event":"queue"}));
+        notify(json!({"event":"autoPaused","systemMemory":true}));
+        return Ok(false);
+    }
     let rendered = lib.track(track).and_then(|t| {
         ensure!(
             t.meta.artwork.is_empty() && !t.meta.trashed,
@@ -150,6 +156,23 @@ fn finish(
     let tx = lib
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Err(error) = &rendered
+        && error.is::<crate::process::DeviceBlocked>()
+        && tx.execute(
+            "UPDATE cover_queue SET stage='queued',progress=0 WHERE track=?1",
+            [track],
+        )? == 1
+    {
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES('paused','true')
+             ON CONFLICT(key) DO UPDATE SET value='true'",
+            [],
+        )?;
+        tx.commit()?;
+        notify(json!({"event":"queue"}));
+        notify(json!({"event":"deviceBlocked","model":model,"message":error.to_string()}));
+        return Ok(());
+    }
     // Preserve every intervening metadata edit. A user-supplied cover or a
     // cancellation always wins, including while the PNG is being saved.
     if let Ok(value) = &rendered {
@@ -277,7 +300,7 @@ fn draw(lib: &Library, request: &Request, report: &mut Report<'_>) -> Result<Val
     let image = work.path().join("cover.png");
     let text = work.path().join("prompt.txt");
     fs::write(&text, prompt)?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Worker::model_command(std::env::current_exe()?);
     let cpu = device.backend == "CPU";
     if cpu {
         cmd.env("GGML_DISABLE_VULKAN", "1");

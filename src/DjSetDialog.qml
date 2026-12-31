@@ -169,7 +169,7 @@ Modal {
             backend.request({op:"generateSet",brief:data,playlist:destination||null,expected:count,allow_cloud:!!accounts.lookup(data.model)})
         }
         if(cloud)cloudConfirm.show(parts[0].recipe,count,false,submit,false,plan.source_seconds)
-        else submit()
+        else win.checkDevices([data.model],submit)
     }
     function queued() {
         draft=null

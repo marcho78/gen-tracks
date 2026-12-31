@@ -21,6 +21,8 @@ use std::{
     thread,
 };
 
+mod observer;
+
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Action {
@@ -307,6 +309,8 @@ impl Selection {
 enum Message {
     Command(String),
     Update(Value),
+    QueueChanged,
+    OwnerStopped(Result<()>),
     Close,
 }
 
@@ -370,6 +374,7 @@ struct Desk<'a> {
     undo: Vec<Vec<Change>>,
     redo: Vec<Vec<Change>>,
     external_result: (Option<i64>, Option<i64>),
+    observer: Option<observer::Observer>,
 }
 
 impl Desk<'_> {
@@ -424,31 +429,58 @@ impl Desk<'_> {
         (self.ui)(json!({"event":"mediaStarted"}));
         Ok(())
     }
-    fn start(&self) -> Result<()> {
+    fn start(&mut self) -> Result<()> {
+        if let Some(observer) = &mut self.observer {
+            observer.requested = true;
+            return self.queue();
+        }
         self.gpu
             .send(engine::runtime::Request::Queue)
             .context("Generation queue unavailable.")?;
         self.queue()
+    }
+    fn observe(&mut self, requested: bool) -> Result<()> {
+        if self.observer.is_none() {
+            self.observer = Some(observer::Observer::new(
+                &self.lib.dir,
+                self.mailbox.clone(),
+            )?);
+        }
+        if let Some(observer) = &mut self.observer {
+            observer.requested |= requested;
+        }
+        Ok(())
+    }
+    fn owner_stopped(&mut self, result: Result<()>) -> Result<()> {
+        let requested = self.observer.take().is_some_and(|watch| watch.requested);
+        result?;
+        if requested {
+            self.start()?;
+        } else {
+            match self.lib.reopen_queue()? {
+                crate::jobs::Reopened::Following => self.observe(false)?,
+                crate::jobs::Reopened::Paused => {
+                    (self.ui)(json!({"event":"autoPaused","reopened":true}))
+                }
+                crate::jobs::Reopened::Idle => {}
+            }
+        }
+        self.update(json!({"event":"following"}))
+    }
+    fn check_submission(&self, cfg: &crate::config::Config, model: &str) -> Result<()> {
+        // A warm worker still owns memory. The renderer checks the device
+        // once the previous worker has released its allocations.
+        if self.prepared.is_some() {
+            cfg.check_setup(model)
+        } else {
+            cfg.check(model)
+        }
     }
     fn release_prepared(&mut self) -> Result<()> {
         if self.prepared.take().is_some() {
             self.epoch.fetch_add(1, Ordering::SeqCst);
             self.gpu
                 .send(engine::runtime::Request::Release)
-                .context("Generation queue unavailable.")?;
-        }
-        Ok(())
-    }
-    fn resume_pending(&self) -> Result<()> {
-        if self
-            .lib
-            .jobs()?
-            .iter()
-            .any(|job| matches!(job.state.as_str(), "running" | "queued" | "canceling"))
-            || !self.lib.cover_queue()?.is_null()
-        {
-            self.gpu
-                .send(engine::runtime::Request::Queue)
                 .context("Generation queue unavailable.")?;
         }
         Ok(())
@@ -602,10 +634,7 @@ impl Desk<'_> {
                 let _ = self.resources.try_send(model);
                 return Ok(());
             }
-            Refresh => {
-                self.refresh()?;
-                return self.resume_pending();
-            }
+            Refresh => return self.refresh(),
             SetLyrics { id, text } => {
                 let cues = crate::lyrics::parse(&text)?;
                 return self.command(Edit {
@@ -808,7 +837,7 @@ impl Desk<'_> {
                     expected == plan.parts.len(),
                     "Review the updated track count first."
                 );
-                self.lib.config()?.check(&plan.brief.model)?;
+                self.check_submission(&self.lib.config()?, &plan.brief.model)?;
                 let first = &plan.parts[0].recipe;
                 crate::cloud::authorize(first, allow_cloud, false)?;
                 crate::cloud::preflight(&self.lib.dir, first)?;
@@ -830,9 +859,9 @@ impl Desk<'_> {
             } => {
                 let cfg = self.lib.config()?;
                 crate::cloud::authorize(&recipe, allow_cloud, allow_reference_upload)?;
-                cfg.check(&recipe.model)?;
+                self.check_submission(&cfg, &recipe.model)?;
                 for other in &compare {
-                    cfg.check(other)?;
+                    self.check_submission(&cfg, other)?;
                 }
                 let (ids, destination) = self.lib.enqueue_batch(
                     recipe,
@@ -927,6 +956,7 @@ impl Desk<'_> {
                 self.installation = None;
                 self.status()?;
             }
+            Some("renderBusy") => return self.observe(true),
             Some("following") => {
                 // A previous window or a CLI process may still own the GPU.
                 // Refresh the library only as new results become available.
@@ -1008,7 +1038,14 @@ fn run(
         undo: vec![],
         redo: vec![],
         external_result: (None, None),
+        observer: None,
     };
+    // Restore before the first snapshot and before accepting user commands.
+    // Opening a library never hands it to the generation worker.
+    let reopened = desk.lib.reopen_queue()?;
+    if reopened == crate::jobs::Reopened::Following {
+        desk.observe(false)?;
+    }
     desk.refresh()?;
     ui(
         json!({"event":"draft","value":desk.lib.get::<Value>("draft")?.unwrap_or(Value::Null),
@@ -1024,6 +1061,9 @@ fn run(
     let tx = sender.clone();
     let folder = dir.clone();
     let gpu_thread = thread::spawn(move || {
+        // On Linux nice is per thread. Helpers inherit this lower priority,
+        // while the Qt event loop and control channel keep theirs.
+        let _ = rustix::process::nice(5);
         let notify = |e| {
             let _ = tx.send(Message::Update(e));
         };
@@ -1041,6 +1081,7 @@ fn run(
         }
     });
     let media_thread = thread::spawn(move || {
+        let _ = rustix::process::nice(5);
         if let Err(e) =
             Library::open(&dir).and_then(|lib| crate::backup::automatic(&lib, crate::domain::now()))
         {
@@ -1115,7 +1156,9 @@ fn run(
             emit(json!({"event":"mediaFinished"}));
         }
     });
-    desk.resume_pending()?;
+    if reopened == crate::jobs::Reopened::Paused {
+        ui(json!({"event":"autoPaused","reopened":true}));
+    }
     if desk.lib.get::<bool>("indexed")? != Some(true)
         && desk.lib.config()?.models.join("test_outputs").is_dir()
     {
@@ -1130,6 +1173,13 @@ fn run(
                 .map_err(anyhow::Error::from)
                 .and_then(|a| desk.command(a)),
             Message::Update(e) => desk.update(e),
+            Message::QueueChanged => {
+                if let Some(observer) = &desk.observer {
+                    observer.acknowledge();
+                }
+                desk.update(json!({"event":"following"}))
+            }
+            Message::OwnerStopped(result) => desk.owner_stopped(result),
             Message::Close => break,
         };
         if let Err(e) = result {
@@ -1323,6 +1373,7 @@ pub fn export_playlist(lib: &Library, id: i64, path: &std::path::Path) -> Result
 mod tests {
     use super::*;
     use crate::domain::{Metadata, Track};
+    use std::time::{Duration, Instant};
 
     fn event(rx: &Receiver<Value>, name: &str) -> Result<Value> {
         loop {
@@ -1363,6 +1414,41 @@ mod tests {
     }
 
     #[test]
+    fn opening_and_refreshing_publish_a_paused_queue_without_starting_it() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut lib = Library::open(tmp.path())?;
+        lib.set("indexed", &true)?;
+        let ids = lib.enqueue(
+            Recipe {
+                prompt: "Gentle layers".into(),
+                ..Default::default()
+            },
+            2,
+            None,
+            &[],
+        )?;
+        let (tx, rx) = mpsc::channel();
+        let desktop = Controller::new(
+            tmp.path().into(),
+            vec![],
+            Box::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        );
+        assert_eq!(event(&rx, "queue")?["value"]["paused"], true);
+        assert_eq!(event(&rx, "autoPaused")?["reopened"], true);
+        desktop.send(json!({"op":"refresh"}).to_string());
+        assert_eq!(event(&rx, "queue")?["value"]["paused"], true);
+        drop(desktop);
+        for id in ids {
+            let job = lib.job(id)?;
+            assert_eq!(job.state, "queued");
+            assert_eq!(job.started, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reopening_during_background_render_follows_each_result() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut lib = Library::open(tmp.path())?;
@@ -1396,7 +1482,19 @@ mod tests {
         };
         lib.finish_track(ids[0], &track("First"))?;
         lib.claim()?.context("No second job")?;
-        let first = event(&rx, "library")?;
+        lock_guard.set_modified(std::time::SystemTime::now())?;
+        // A window still editing a draft must see the other window's result.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let first = loop {
+            ensure!(Instant::now() < deadline, "Background result was starved");
+            desktop.send(json!({"op":"draft","value":{"volume":0.5}}).to_string());
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(e) if e["event"] == "library" => break e,
+                Ok(e) => ensure!(e["event"] != "error", "{}", e["message"]),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(e) => return Err(e.into()),
+            }
+        };
         assert_eq!(first["value"]["tracks"][0]["meta"]["title"], "First");
         assert!(lib.running(ids[1])?);
         lib.finish_track(ids[1], &track("Second"))?;

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::Duration,
@@ -28,7 +28,7 @@ impl Step {
         let project = config.model_path(&recipe.model);
         let lm = step_lm(&recipe.model);
         let thinking = recipe.tuning().thinking;
-        let mut command = Command::new(project.join(".venv/bin/python"));
+        let mut command = Worker::model_command(project.join(".venv/bin/python"));
         command
             .current_dir(&project)
             .arg("-u")
@@ -66,6 +66,7 @@ impl Step {
     }
     pub fn ready(&self, report: &mut Report<'_>) -> Result<()> {
         loop {
+            self.worker.check_memory()?;
             match self.lines.recv_timeout(Duration::from_millis(200)) {
                 Ok(msg) if msg["ready"] == true => return Ok(()),
                 Ok(msg) if msg["error"].is_string() => bail!("ACE-Step: {}", msg["error"]),
@@ -109,6 +110,7 @@ impl Step {
         )?;
         input.flush()?;
         loop {
+            self.worker.check_memory()?;
             match self.lines.recv_timeout(Duration::from_millis(300)) {
                 Ok(msg) => {
                     if msg["ready"] == true {

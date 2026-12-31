@@ -196,7 +196,7 @@ Modal {
         win.saveDraft()
     }
     function submit(){
-        if(!compose.usable){settingsDialog.show(1);return}
+        if(!compose.requireModel())return
         save()
         const action={op:"generate",recipe:ui.clone(compose.recipe),count:tracks.length,playlist:destination||null,plan:ui.clone(plan)}
         action.recipe.title=plan.name
@@ -210,7 +210,7 @@ Modal {
             action.allow_reference_upload=!!action.recipe.reference
             send()
         })
-        else send()
+        else win.checkDevices([action.recipe.model],send)
     }
     Connections {
         target:backend

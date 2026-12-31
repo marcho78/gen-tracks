@@ -3,7 +3,9 @@ use crate::{
     config::Config,
     domain::{Job, Metadata, Track, now},
     flash::Flash,
+    jobs::Claim,
     library::Library,
+    local::RenderLock,
     step::Step,
 };
 pub mod runtime;
@@ -203,23 +205,22 @@ pub fn drain(dir: &Path, notify: &Notify<'_>) -> Result<bool> {
 fn drain_ready(
     dir: &Path,
     notify: &Notify<'_>,
-    ready: Option<(Session, fs::File)>,
+    ready: Option<(Session, RenderLock)>,
 ) -> Result<bool> {
-    let (mut session, _lock) = if let Some((session, lock)) = ready {
-        (Some(session), lock)
+    // Drop the session before releasing the lock, including on error.
+    let (lock, mut session) = if let Some((session, lock)) = ready {
+        (lock, Some(session))
     } else {
-        let lock = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("render.lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(false),
-            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-        }
-        (None, lock)
+        let Some(lock) = RenderLock::try_acquire(dir)? else {
+            return Ok(false);
+        };
+        (lock, None)
+    };
+    // Wake other windows only after committed changes. Their file watches
+    // never need the prompt, the output path or any other private payload.
+    let notify: &Notify<'_> = &|event| {
+        lock.notify_observers();
+        notify(event);
     };
     let mut lib = Library::open(dir)?;
     if lib.recover_jobs()? > 0 {
@@ -227,14 +228,31 @@ fn drain_ready(
     }
     let mut failures = 0;
     loop {
-        let Some(job) = lib.claim()? else {
-            // Keep consecutive audio takes warm. Unload the whole music
-            // session before drawing, and check for new audio between covers.
-            session = None;
-            if crate::pictures::next(&mut lib, notify)? {
+        let prepared = session.as_ref().and_then(|s| match &s.driver {
+            Driver::Cloud | Driver::SingleTake(None) => None,
+            _ => Some(s.identity.1.as_str()),
+        });
+        let job = match lib.claim_next(crate::process::memory::render_room(), prepared)? {
+            Claim::Release => {
+                session = None;
+                crate::models::gguf::rescan();
                 continue;
             }
-            break;
+            Claim::LowMemory => {
+                notify(json!({"event":"queue"}));
+                notify(json!({"event":"autoPaused","systemMemory":true}));
+                break;
+            }
+            Claim::Idle => {
+                // Unload the music session before drawing, and check for new
+                // audio between covers.
+                session = None;
+                if crate::pictures::next(&mut lib, notify)? {
+                    continue;
+                }
+                break;
+            }
+            Claim::Started(id) => lib.job(id)?,
         };
         notify(json!({"event":"queue","started":job.id}));
         match run_one(&lib, &mut session, &job, notify) {
@@ -246,21 +264,30 @@ fn drain_ready(
                 failures = 0;
             }
             Err(e) => {
+                if e.is::<crate::process::DeviceBlocked>() && lib.pause_blocked(job.id)? {
+                    notify(json!({"event":"queue","ended":job.id}));
+                    notify(
+                        json!({"event":"deviceBlocked","model":job.recipe.model,"message":e.to_string()}),
+                    );
+                    break;
+                }
                 let was_running = lib.running(job.id)?;
-                lib.failed(
-                    job.id,
-                    &format!("{e:#}").chars().take(2500).collect::<String>(),
-                )?;
+                let message = format!("{e:#}");
+                lib.failed(job.id, &message.chars().take(2500).collect::<String>())?;
                 if was_running {
                     failures += 1;
-                    let memory = runtime::memory_failure(&format!("{e:#}"));
+                    let memory = runtime::memory_failure(&message);
+                    let system_memory = message.contains("Not enough system memory")
+                        || message.contains("App memory limit");
                     if (memory || failures >= 2) && lib.jobs()?.iter().any(|j| j.state == "queued")
                     {
                         lib.set("paused", &true)?;
-                        notify(json!({"event":"autoPaused","memory":memory}));
+                        notify(
+                            json!({"event":"autoPaused","memory":memory,"systemMemory":system_memory}),
+                        );
                     }
                     notify(
-                        json!({"event":"jobFailed","job":job.id,"model":job.recipe.model,"memory":memory}),
+                        json!({"event":"jobFailed","job":job.id,"model":job.recipe.model,"memory":memory,"systemMemory":system_memory}),
                     );
                 }
                 notify(json!({"event":"queue","ended":job.id}));
@@ -277,6 +304,36 @@ fn drain_ready(
 mod tests {
     use super::*;
     use crate::domain::Recipe;
+
+    #[test]
+    fn reopening_follows_a_live_render_and_pauses_after_an_interruption() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut lib = Library::open(dir.path())?;
+        let ids = lib.enqueue(
+            Recipe {
+                prompt: "Soft strings".into(),
+                ..Recipe::default()
+            },
+            2,
+            None,
+            &[],
+        )?;
+        let lock = crate::local::gpu_lock(&lib)?.context("test render lock")?;
+        lib.claim()?.context("test take")?;
+        use crate::jobs::Reopened;
+        assert_eq!(lib.reopen_queue()?, Reopened::Following);
+        assert!(lib.running(ids[0])?);
+        assert_ne!(lib.get::<bool>("paused")?, Some(true));
+        drop(lock);
+        assert_eq!(lib.reopen_queue()?, Reopened::Paused);
+        assert_eq!(lib.reopen_queue()?, Reopened::Idle);
+        assert_eq!(lib.get::<bool>("paused")?, Some(true));
+        assert_eq!(lib.job(ids[0])?.state, "failed");
+        assert_eq!(lib.job(ids[1])?.state, "queued");
+        assert_eq!(lib.job(ids[1])?.started, 0);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "Uses the installed ACE checkpoints and CUDA GPU"]
     fn local_render() -> Result<()> {

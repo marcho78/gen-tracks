@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id:workspace
+    readonly property Design ui: Design { followZoom: workspace.visible }
     objectName:"podcastPage"
     spacing:ui.px(win.shortWindow?9:14)
     property int step:0

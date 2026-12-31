@@ -187,6 +187,14 @@ impl Config {
             .map(|(id, name)| self.model_info(id, name))
             .collect();
         let artwork = crate::models::ARTWORK_MODELS.map(|(id, name)| self.model_info(id, name));
-        json!({"models":models, "artworkModels":artwork, "gpuDevices":crate::models::gguf::devices(), "genres":crate::assist::GENRES, "cloud":crate::cloud::usage::catalog(), "config":self, "ffmpeg":installed("ffmpeg"),"ffprobe":installed("ffprobe"),"canNotify":installed("notify-send"),"stems":crate::stems::info(self),"assistant":crate::assist::info(self)})
+        let overrides: Vec<_> = ["GEN_TRACKS_BACKEND", "GEN_TRACKS_GPU"]
+            .into_iter()
+            .filter(|name| std::env::var_os(name).is_some())
+            .collect();
+        json!({"models":models, "artworkModels":artwork, "gpuDevices":crate::models::gguf::devices(),
+            "cudaAvailable":crate::models::gguf::nvidia().is_some(),
+            "deviceOverrides":overrides, "genres":crate::assist::GENRES, "cloud":crate::cloud::usage::catalog(),
+            "config":self, "ffmpeg":installed("ffmpeg"),"ffprobe":installed("ffprobe"),
+            "canNotify":installed("notify-send"),"stems":crate::stems::info(self),"assistant":crate::assist::info(self)})
     }
 }

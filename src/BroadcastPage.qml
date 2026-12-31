@@ -6,6 +6,7 @@ import QtQuick.Window
 
 Item {
     id:deskRoot
+    readonly property Design ui: Design { followZoom: deskRoot.visible }
     objectName:"broadcastPage"
     readonly property var air:backend.broadcast
     readonly property var mic:air.inputs.mic
@@ -271,7 +272,7 @@ Item {
                 Loader {
                     active:deskRoot.audioOnly
                     Layout.fillWidth:true
-                    Layout.preferredHeight:Math.min(ui.px(545),width*.64)
+                    Layout.preferredHeight:Math.min(ui.px(545),width*.64,deskRoot.height)
                     sourceComponent:BroadcastRadio {desk:deskRoot}
                 }
                 // Let the audio column size the pads before they choose a

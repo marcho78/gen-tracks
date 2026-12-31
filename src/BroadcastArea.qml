@@ -34,6 +34,7 @@ Modal {
         function onChanged(){if(dialog.visible&&!dialog.feed.hasScreen)dialog.close()}
     }
     RowLayout {
+        id:instructions
         Layout.fillWidth:true
         Txt {
             Layout.fillWidth:true;wrapMode:Text.Wrap
@@ -48,7 +49,8 @@ Modal {
     }
     Item {
         Layout.fillWidth:true
-        Layout.preferredHeight:Math.min(Math.max(160,win.height-ui.px(262)),width/Math.max(.01,dialog.ratio))
+        Layout.preferredHeight:Math.min(Math.max(1,dialog.maxBodyHeight-instructions.implicitHeight-dialog.gap),
+                                        width/Math.max(.01,dialog.ratio))
         LayoutMirroring.enabled:false;LayoutMirroring.childrenInherit:true
         Item {
             id:screen

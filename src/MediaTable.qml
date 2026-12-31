@@ -27,18 +27,26 @@ ColumnLayout {
             text:win.findTrack(badge.voiceId)?.meta.title||""
         }
     }
-    readonly property var columns:{
-        const w=width/ui.px(100)*100
-        let columns=[]
-        if(w>=1100)columns.push({key:"album",label:qsTr("Album"),size:130})
-        if(w>=816)columns.push({key:"genre",label:qsTr("Genre"),size:112})
-        if(w>=646)columns.push({key:"playlist",label:qsTr("Playlists"),size:w>=965?142:119})
-        if(w>=710)columns.push({key:"model",label:qsTr("Source"),size:96})
-        if(w>=943)columns.push({key:"format",label:qsTr("Format"),size:82})
-        columns.push({key:"duration",label:qsTr("Length"),size:82},{key:"bytes",label:qsTr("Size"),size:94})
-        if(w>=1280)columns.push({key:"added",label:qsTr("Added"),size:110})
-        return columns
+    readonly property real available:width/ui.px(100)*100
+    readonly property var fields:[
+        {key:"album",label:qsTr("Album"),size:130,min:1100},
+        {key:"genre",label:qsTr("Genre"),size:112,min:816},
+        {key:"playlist",label:qsTr("Playlists"),size:119,min:646},
+        {key:"model",label:qsTr("Source"),size:96,min:710},
+        {key:"format",label:qsTr("Format"),size:82,min:943},
+        {key:"duration",label:qsTr("Length"),size:82,min:0},
+        {key:"bytes",label:qsTr("Size"),size:94,min:0},
+        {key:"added",label:qsTr("Added"),size:110,min:1280}
+    ]
+    // Replacing the array rebuilds the headers and every row's cells.
+    // Only do that when a column actually appears or disappears.
+    readonly property int breakpoint:{
+        let limit=0
+        for(const field of fields)if(field.min<=available)limit=Math.max(limit,field.min)
+        return limit
     }
+    readonly property var columns:fields.filter(field=>field.min<=breakpoint)
+    function columnWidth(field){return ui.px(field.key==="playlist"&&available>=965?142:field.size)}
     function reset(){rows.positionViewAtBeginning()}
     function value(t,key){
         if(key==="playlist")return desk.names[t.id]||""
@@ -94,7 +102,7 @@ ColumnLayout {
                 model:table.columns
                 delegate:Header {
                     required property var modelData
-                    fieldKey:modelData.key;text:modelData.label;Layout.preferredWidth:ui.px(modelData.size)
+                    fieldKey:modelData.key;text:modelData.label;Layout.preferredWidth:table.columnWidth(modelData)
                 }
             }
             Btn {
@@ -121,13 +129,12 @@ ColumnLayout {
             action:win.tracks.length?qsTr("Clear filters"):qsTr("Import audio")
             onClicked:if(win.tracks.length){collection.reset();search.clear()}else backend.importFiles()
         }
-        ListView {
+        TrackListView {
             id:rows
             objectName:"mediaTable"
             anchors.fill:parent
-            clip:true;cacheBuffer:192
-            model:table.visible?collection.stableRows:[]
-            boundsBehavior:Flickable.StopAtBounds
+            cacheBuffer:192
+            entries:collection.stableRows
             ScrollBar.vertical:ScrollBar{width:6}
             delegate:Rectangle {
                 id:line
@@ -223,7 +230,7 @@ ColumnLayout {
                         delegate:Item {
                             id:cell
                             required property var modelData
-                            Layout.preferredWidth:ui.px(modelData.size)
+                            Layout.preferredWidth:table.columnWidth(modelData)
                             Layout.fillHeight:true
                             Txt {
                                 id:cellText

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Item {
     readonly property var names:Object.keys(win.albums).sort((a,b)=>a.localeCompare(b))
     id: pageRoot
+    readonly property Design ui: Design { followZoom: pageRoot.visible }
     Empty {
         visible:pageRoot.names.length===0
         anchors.fill:parent

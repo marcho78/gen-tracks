@@ -6,7 +6,31 @@ Modal {
     id:dialog
     objectName:"settingsDialog"
     targetWidth:ui.px(658)
+    gap:win.compactHeight&&pane===1?ui.px(5):ui.px(13)
     heading:qsTr("Settings")
+    readonly property bool compactModels:win.height<ui.px(620)
+    readonly property bool folderEditable:!win.installingId&&podcast.action!=="install"
+    titleAccessory:pane===1&&compactModels?folderBar:null
+    readonly property RowLayout folderBar:RowLayout {
+        spacing:ui.px(6)
+        Field {
+            id:modelsRoot;objectName:"modelsRoot";Layout.fillWidth:true
+            Layout.preferredHeight:dialog.compactModels?ui.barHeight(36):ui.px(42)
+            enabled:dialog.folderEditable
+            placeholderText:qsTr("Models folder")
+            Accessible.name:qsTr("Models folder")
+        }
+        Btn {
+            symbol:"folder-open";kind:"outline";hint:qsTr("Choose folder")
+            enabled:dialog.folderEditable
+            onClicked:backend.pickFolder("models",modelsRoot.text)
+        }
+        Btn {
+            objectName:"scanModels";symbol:"refresh-cw";kind:"outline";hint:qsTr("Rescan models")
+            enabled:dialog.folderEditable&&!dialog.modelPathChanged&&!modelPanel.deviceChanged
+            onClicked:backend.request({op:"scanModels"})
+        }
+    }
     property bool savedRoot:false
     property bool automaticBackups:true
     property bool notifications:false
@@ -18,10 +42,13 @@ Modal {
     readonly property bool instant:pane===1||pane===3||pane===4
     readonly property bool modelPathChanged: modelsRoot.text.trim()!==backend.status.config?.models
     function showAce() {show(1,false,"ACE-Step")}
+    function showDevice(id,reason="") {
+        show(1,win.artModels.some(m=>m.id===id))
+        modelPanel.reviewDevice(id,reason)
+    }
     function show(page=0,artwork=false,search="") {
         savedRoot=false
-        modelPanel.artwork=artwork
-        modelPanel.resetFilter(search)
+        modelPanel.resetFilter(artwork,search)
         if(page===1&&pane===1)backend.request({op:"scanModels"})
         pane=page
         importResult=""
@@ -79,6 +106,7 @@ Modal {
         }
     }
     Rectangle {
+        id:settingsTabs
         Layout.fillWidth:true
         implicitHeight:ui.px(44);radius:ui.radius;color:ui.base
         RowLayout {
@@ -93,7 +121,8 @@ Modal {
                     active:dialog.pane===index
                     Accessible.role:Accessible.PageTab
                     Accessible.checked:active
-                    text:modelData
+                    text:modelData;hint:text
+                    textSize:dialog.width<ui.px(540)?ui.sm:ui.body
                     pad:5
                     symbol:dialog.width<ui.px(630)?"":["settings","layers","database-backup","cloud","info"][index]
                     onClicked:dialog.pane=index
@@ -194,50 +223,21 @@ Modal {
         Item{Layout.fillHeight:true}
     }
     ColumnLayout {
-        Layout.fillWidth:true;Layout.minimumHeight:ui.px(300)
-        visible:dialog.pane===1;spacing:ui.px(8)
-        RowLayout {
-            Layout.fillWidth:true;spacing:ui.px(6)
-            Field {
-                id:modelsRoot;objectName:"modelsRoot";Layout.fillWidth:true
-                enabled:!win.installingId;placeholderText:qsTr("Models folder")
-                Accessible.name:qsTr("Models folder")
-            }
-            Btn {
-                symbol:"folder-open";kind:"outline";hint:qsTr("Choose folder");enabled:!win.installingId
-                onClicked:backend.pickFolder("models",modelsRoot.text)
-            }
-            Btn {
-                objectName:"scanModels";symbol:"refresh-cw";kind:"outline";hint:qsTr("Rescan models")
-                enabled:!dialog.modelPathChanged&&!modelPanel.deviceChanged&&!win.installingId
-                onClicked:backend.request({op:"scanModels"})
-            }
-        }
-        LocalModels { id:modelPanel;Layout.fillWidth:true;pathChanged:dialog.modelPathChanged }
-        Divider {Layout.fillWidth:true;visible:!modelPanel.images}
+        // Keep the category tabs and footer stationary while filtering or rescanning.
+        Layout.fillWidth:true
+        Layout.preferredHeight:Math.max(implicitHeight,Math.min(ui.px(600),dialog.maxBodyHeight-settingsTabs.implicitHeight-dialog.gap))
+        visible:dialog.pane===1;spacing:ui.px(win.compactHeight?4:8)
+        LayoutItemProxy {target:dialog.folderBar;visible:!dialog.compactModels;Layout.fillWidth:true}
         Txt {
             visible:dialog.modelPathChanged
             Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:ui.sm;color:ui.orange
             text:qsTr("Save to check the new folder. The list shows the current installation.")
         }
-        RowLayout {
-            Layout.fillWidth:true;visible:!modelPanel.images
-            Tagline {text:qsTr("Local tools")}
-            Item {Layout.fillWidth:true}
-            Repeater {
-                model:[{name:"5Hz 0.6B",ready:backend.status.assistant?.small},
-                       {name:"5Hz 1.7B",ready:backend.status.assistant?.large},
-                       {name:"Demucs",ready:backend.status.stems?.ready}]
-                delegate:RowLayout {
-                    id:toolRow
-                    required property var modelData
-                    spacing:5;Layout.leftMargin:6
-                    Glyph {name:toolRow.modelData.ready?"check":"x";edge:ui.px(14);tint:toolRow.modelData.ready?ui.green:ui.orange}
-                    Txt {text:toolRow.modelData.name;color:ui.soft;font.pixelSize:ui.sm}
-                }
-            }
+        LocalModels {
+            id:modelPanel
+            Layout.fillWidth:true;Layout.fillHeight:true
+            pathChanged:dialog.modelPathChanged
         }
-        Item{Layout.fillHeight:true}
     }
     ColumnLayout {
         Layout.fillWidth:true;Layout.minimumHeight:ui.px(300)

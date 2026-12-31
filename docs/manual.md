@@ -199,7 +199,7 @@ Use recordings you own or have permission to use. Keep the source file available
 
 ### Local models
 
-Press **Ctrl + Alt + M** to open **Settings → Local models**. **Works on this device** checks local hardware and tools. Pick **All models**, a hardware vendor or a backend to browse other options. Search uses the built-in catalog and works offline. Choose **Use** to switch the Studio draft. Each switch controls whether a music model is available for new jobs. Turning it off keeps the model files, your music and queued songs. Local setup runs in the background. You can stop it and resume incomplete downloads.
+Press **Ctrl + Alt + M** to open **Settings → Local models**. **Works on this device** checks local hardware and tools. Pick a GPU and backend pair or **CPU** to filter the list. Unavailable options are dimmed. **All models** lets you search the full catalog offline. Choose **Use** to switch the Studio draft. Each switch controls whether a music model is available for new jobs. Turning it off keeps the model files, your music and queued songs. Local setup runs in the background. You can stop it and resume incomplete downloads.
 
 ![Local models showing the MiniMax Music 3 selection, GGUF download and five ACE switches](local-models.png)
 
@@ -233,6 +233,10 @@ To compare local checkpoints, enter a prompt and open the model menu, then choos
 Press **Ctrl + H** to browse a track’s source, variations, batch mates and references. Use **Compare** beside another version to audition the pair. These links survive clearing queue history.
 
 ### Queue
+
+Opening Gen Tracks leaves saved jobs and covers paused unless a renderer is still working on them. Refreshing the library also leaves them alone. Open **Queue** with **Ctrl + 3**, review any interrupted take and choose **Resume queue** when ready. Retry an interrupted take separately to reuse its settings.
+
+If a hardware check fails before inference, the affected take keeps its place, seed and settings. Open **Local models** to check the selected device, change it or rescan. If the queue pauses for system memory, check the available RAM in **Queue**. A desktop or service memory limit can leave the app much less RAM than the computer has free.
 
 Press **Ctrl + 3** for progress, take numbers, seeds and error details. Move a waiting take to the front, pause after the current take, cancel individual takes, or retry with the same recipe. Queued takes keep the model settings they had when submitted. A memory failure pauses waiting work immediately. Other repeated failures pause the queue after two consecutive errors. Open a failed row for recovery steps and expandable technical details. [Model controls](local-models.md#model-controls) let you release an idle worker or restart an active take with the same settings.
 

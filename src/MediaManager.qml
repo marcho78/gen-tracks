@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: manager
+    readonly property Design ui: Design { followZoom: manager.visible }
     readonly property alias trackView:table.trackView
     objectName:"mediaManager"
     spacing:0
@@ -40,8 +41,9 @@ ColumnLayout {
     readonly property var formats:win.page==="media"?[...new Set(win.tracks.map(t=>t.format).filter(Boolean))].sort():[]
     readonly property var genres:win.page==="media"?[...new Set(win.tracks.map(t=>t.meta.genre).filter(Boolean))].sort():[]
     property string format:""
-    readonly property var filtered:{
-        if(win.page!=="media")return []
+    // Evaluate the filters in the collection's binding. Switching pages
+    // must not publish an intermediate empty model before the filters run.
+    function filtered(){
         const list=win.manualPlaylists.find(p=>p.id===listId)
         const members=list?new Set(list.members):null
         return win.tracks.filter(t=>{
@@ -204,57 +206,68 @@ ColumnLayout {
     Shortcut {sequence:"Delete";enabled:manager.visible&&manager.hasSelection&&win.freeKeys;onActivated:manager.remove()}
     RowLayout {
         Layout.fillWidth:true;spacing:ui.px(manager.compact?6:9)
-        Layout.bottomMargin:ui.px(12)
-        component Filter:Pick {
-            Layout.maximumWidth:ui.px(manager.small?121:manager.compact?142:197)
-            Layout.minimumWidth:ui.px(60)
-            implicitHeight:ui.px(35);textSize:ui.px(13);menuWidth:ui.px(241)
-            pad:ui.px(manager.small?8:11)
-        }
-        Filter {
-            objectName:"mediaScope"
-            value:manager.scope
-            items:[{key:"active",label:qsTr("Active"),icon:"library"},{key:"archive",label:qsTr("Archived"),icon:"archive"},{key:"trash",label:qsTr("Trash"),icon:"trash-2"}]
-            onSelected:k=>{collection.endSelection();manager.scope=k}
-        }
-        Filter {
-            objectName:"mediaKind"
-            value:manager.mediaKind;active:!!value
-            items:[{key:"",label:qsTr("All types")}].concat(manager.kinds)
-            onSelected:k=>{collection.endSelection();manager.mediaKind=k}
-        }
-        Filter {
-            objectName:"mediaPlaylist"
-            value:manager.listId;active:!!manager.listId
-            items:[{key:0,label:qsTr("All playlists")},{key:-1,label:qsTr("No playlist")}].concat(win.destinations.slice(1))
-            onSelected:k=>manager.listId=k
-        }
-        Filter {
-            objectName:"mediaSource"
-            value:manager.source;active:!!value
-            items:[{key:"",label:qsTr("All sources")},{key:"generated",label:qsTr("Generated")},
-                {key:"import",label:qsTr("Imported")},{key:"edit",label:qsTr("Edits & stems")},{key:"mix",label:qsTr("DJ sets")},
-                {key:"voice",label:qsTr("Synthesized voices")},{key:"podcast",label:qsTr("Podcast studio")}]
-            onSelected:k=>manager.source=k
-        }
-        Filter {
-            objectName:"mediaGenre"
-            value:collection.genreFilter;active:!!value
-            items:[{key:"",label:qsTr("All genres")}].concat(manager.genres.map(g=>({key:g,label:g})))
-            onSelected:k=>collection.genreFilter=k
-        }
-        Filter {
-            objectName:"mediaFormat"
-            value:manager.format;active:!!value
-            items:[{key:"",label:qsTr("All formats")}].concat(manager.formats.map(f=>({key:f,label:f})))
-            onSelected:k=>manager.format=k
+        Layout.bottomMargin:ui.px(win.compactHeight?5:12)
+        GridLayout {
+            id:filters
+            readonly property bool wrapped:manager.width<ui.px(810)
+            Layout.fillWidth:true
+            columns:wrapped?3:6
+            uniformCellWidths:wrapped
+            columnSpacing:ui.px(manager.compact?6:9)
+            rowSpacing:ui.px(6)
+            component Filter:Pick {
+                Layout.fillWidth:true
+                Layout.maximumWidth:filters.wrapped?Infinity:ui.px(manager.compact?142:197)
+                Layout.minimumWidth:ui.px(60)
+                implicitHeight:ui.barHeight(35);textSize:ui.px(13);menuWidth:ui.px(241)
+                pad:ui.px(filters.wrapped?6:11)
+                hint:text
+            }
+            Filter {
+                objectName:"mediaScope"
+                value:manager.scope
+                items:[{key:"active",label:qsTr("Active"),icon:"library"},{key:"archive",label:qsTr("Archived"),icon:"archive"},{key:"trash",label:qsTr("Trash"),icon:"trash-2"}]
+                onSelected:k=>{collection.endSelection();manager.scope=k}
+            }
+            Filter {
+                objectName:"mediaKind"
+                value:manager.mediaKind;active:!!value
+                items:[{key:"",label:qsTr("All types")}].concat(manager.kinds)
+                onSelected:k=>{collection.endSelection();manager.mediaKind=k}
+            }
+            Filter {
+                objectName:"mediaPlaylist"
+                value:manager.listId;active:!!manager.listId
+                items:[{key:0,label:qsTr("All playlists")},{key:-1,label:qsTr("No playlist")}].concat(win.destinations.slice(1))
+                onSelected:k=>manager.listId=k
+            }
+            Filter {
+                objectName:"mediaSource"
+                value:manager.source;active:!!value
+                items:[{key:"",label:qsTr("All sources")},{key:"generated",label:qsTr("Generated")},
+                    {key:"import",label:qsTr("Imported")},{key:"edit",label:qsTr("Edits & stems")},{key:"mix",label:qsTr("DJ sets")},
+                    {key:"voice",label:qsTr("Synthesized voices")},{key:"podcast",label:qsTr("Podcast studio")}]
+                onSelected:k=>manager.source=k
+            }
+            Filter {
+                objectName:"mediaGenre"
+                value:collection.genreFilter;active:!!value
+                items:[{key:"",label:qsTr("All genres")}].concat(manager.genres.map(g=>({key:g,label:g})))
+                onSelected:k=>collection.genreFilter=k
+            }
+            Filter {
+                objectName:"mediaFormat"
+                value:manager.format;active:!!value
+                items:[{key:"",label:qsTr("All formats")}].concat(manager.formats.map(f=>({key:f,label:f})))
+                onSelected:k=>manager.format=k
+            }
         }
         Btn {
             objectName:"clearMediaFilters";symbol:"x";hint:qsTr("Clear filters")
             visible:!!manager.mediaKind||!!manager.listId||!!manager.source||!!collection.genreFilter||!!manager.format||manager.issuesOnly||!!search.text
             onClicked:{collection.reset();search.clear()}
         }
-        Item{Layout.fillWidth:true}
+        Item{Layout.fillWidth:true;visible:!filters.wrapped}
         Btn {
             objectName:"checkFiles";symbol:manager.checkedFiles?"refresh-cw":"search-check"
             enabled:!manager.checking
@@ -287,7 +300,7 @@ ColumnLayout {
         }
     }
     Rectangle {
-        Layout.fillWidth:true;implicitHeight:ui.px(53)
+        Layout.fillWidth:true;implicitHeight:ui.px(win.compactHeight?42:53)
         color:manager.hasSelection?ui.selected:"transparent";radius:ui.radius
         RowLayout {
             anchors.fill:parent;anchors.leftMargin:manager.hasSelection?ui.px(4):0;spacing:ui.px(manager.compact?3:8)
@@ -299,13 +312,16 @@ ColumnLayout {
                 objectName:"mediaCount"
                 text:manager.hasSelection?qsTr("%Ln tracks selected","",manager.selected.length):qsTr("%Ln tracks","",collection.rows.length)
                 font.weight:Font.DemiBold;color:manager.hasSelection?ui.active:ui.ink
-                Layout.maximumWidth:manager.small?ui.px(136):manager.width*0.27
+                Layout.fillWidth:true
+                Layout.maximumWidth:totalSize.visible?Math.ceil(implicitWidth):Infinity
             }
             Txt {
+                id:totalSize
                 visible:!manager.hasSelection||manager.width>=ui.px(1070)
+                Layout.fillWidth:true;Layout.maximumWidth:Math.ceil(implicitWidth)
                 text:"   "+manager.summary;color:ui.muted;font.pixelSize:ui.sm
             }
-            Item{Layout.fillWidth:true}
+            Item{Layout.fillWidth:true;visible:totalSize.visible}
             Btn {
                 objectName:"mediaOpenPlaylist";visible:!manager.hasSelection&&manager.listId>0
                 symbol:"external-link";text:manager.compact?"":hint;hint:qsTr("Open playlist")
@@ -327,7 +343,7 @@ ColumnLayout {
                 Btn {
                     objectName:"mediaEdit";symbol:"pencil";kind:"primary"
                     hint:qsTr("Edit details")+"   F2"
-                    text:manager.compact?qsTr("Edit"):qsTr("Edit details")
+                    text:manager.width<ui.px(460)?"":manager.compact?qsTr("Edit"):qsTr("Edit details")
                     onClicked:collection.editSelected()
                 }
                 Btn {
